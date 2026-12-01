@@ -50,6 +50,7 @@ from custom_components.frank_energie.coordinator import (
 from custom_components.frank_energie import FrankEnergieComponent
 from custom_components.frank_energie.sensor import (
     FrankEnergieEntityDescription,
+    FrankEnergieSensor,
     SENSOR_TYPES,
 )
 from pytest_homeassistant.common import MockConfigEntry
@@ -60,6 +61,7 @@ from python_frank_energie.exceptions import (
     AuthRequiredException,
     FrankEnergieException,
     NetworkError,
+    RateLimitException,
     RequestException,
 )
 from python_frank_energie.models import (
@@ -2794,7 +2796,7 @@ async def test_async_update_data_refetches_stale_today_cache(
 
 
 def _full_day_price_data(
-    day: date, energy_type: str, resolution_minutes: int
+    day: date, energy_type: str, resolution_minutes: int, market_price: float = 0.1
 ) -> PriceData:
     """Build a real full-day interval series across Amsterdam DST boundaries."""
     local_tz = ZoneInfo(TIMEZONE_AMSTERDAM)
@@ -2810,7 +2812,7 @@ def _full_day_price_data(
             {
                 "from": current.isoformat(),
                 "till": next_start.isoformat(),
-                "marketPrice": 0.1,
+                "marketPrice": market_price,
                 "marketPriceTax": 0.02,
                 "sourcingMarkupPrice": 0.01,
                 "energyTaxPrice": 0.1,
@@ -2828,13 +2830,16 @@ def _full_day_market_prices(
     gas: bool = True,
     electricity_minutes: int = 15,
     gas_minutes: int = 60,
+    market_price: float = 0.1,
 ) -> MarketPrices:
     """Build complete or absent commodity series for a whole Amsterdam market day."""
     return MarketPrices(
-        electricity=_full_day_price_data(day, "electricity", electricity_minutes)
+        electricity=_full_day_price_data(
+            day, "electricity", electricity_minutes, market_price
+        )
         if electricity
         else PriceData([], energy_type="electricity"),
-        gas=_full_day_price_data(day, "gas", gas_minutes)
+        gas=_full_day_price_data(day, "gas", gas_minutes, market_price)
         if gas
         else PriceData([], energy_type="gas"),
         energy_country="NL",
@@ -5213,22 +5218,18 @@ async def test_previous_hour_prices_survive_midnight_refresh(
 ) -> None:
     """Publish real previous-hour/quarter values through rollover and refetch."""
     mock_frank_energie.is_authenticated = False
-    entry = replace(
-        mock_config_entry, options={"resolution": f"PT{new_minutes}M"}
-    )
+    entry = replace(mock_config_entry, options={"resolution": f"PT{new_minutes}M"})
     coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
     tz = ZoneInfo(TIMEZONE_AMSTERDAM)
     midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
     previous = _full_day_market_prices(
-        today - timedelta(days=1), electricity_minutes=old_minutes
+        today - timedelta(days=1),
+        electricity_minutes=old_minutes,
+        market_price=-0.12,
     )
-    incoming = _full_day_market_prices(today, electricity_minutes=new_minutes)
-    for series in (previous.electricity, previous.gas):
-        for price in series.all:
-            price.market_price = -0.12
-    for series in (incoming.electricity, incoming.gas):
-        for price in series.all:
-            price.market_price = 0.0
+    incoming = _full_day_market_prices(
+        today, electricity_minutes=new_minutes, market_price=0.0
+    )
     coordinator._static_prices_today = previous
     coordinator.cached_prices = {
         DATA_ELECTRICITY: previous.electricity,
@@ -5256,15 +5257,14 @@ async def test_previous_hour_prices_survive_midnight_refresh(
             assert expected_quarter is not None
             assert descriptions["elec_previousquarterhour_market"].value_fn(
                 result
-            ) == expected_quarter.market_price
+            ) == pytest.approx(expected_quarter.market_price)
             assert descriptions["elec_previousquarterhour"].value_fn(
                 result
-            ) == expected_quarter.total
-    restored = _dict_to_market_prices(
-        _market_prices_to_dict(coordinator._static_prices_today)
-    )
-    assert restored.electricity.all == coordinator._static_prices_today.electricity.all
-    assert restored.gas.all == coordinator._static_prices_today.gas.all
+            ) == pytest.approx(expected_quarter.total)
+    saved = _market_prices_to_dict(coordinator._static_prices_today)
+    restored = _market_prices_to_dict(_dict_to_market_prices(saved))
+    assert restored["electricity"] == saved["electricity"]
+    assert restored["gas"] == saved["gas"]
 
 
 def _assert_previous_hour_sensor_values(
@@ -5281,8 +5281,8 @@ def _assert_previous_hour_sensor_values(
         )
         assert descriptions[f"{prefix}_previoushour_market"].value_fn(
             result
-        ) == price.market_price
-        assert descriptions[all_in_key].value_fn(result) == price.total
+        ) == pytest.approx(price.market_price)
+        assert descriptions[all_in_key].value_fn(result) == pytest.approx(price.total)
 
 
 def test_history_merge_replaces_overlaps_and_preserves_nonoverlapping_prices() -> None:
@@ -5305,6 +5305,145 @@ def test_history_merge_replaces_overlaps_and_preserves_nonoverlapping_prices() -
     merged = FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
 
     assert merged.all == [original[1], incoming.all[0], original[4]]
-    assert merged.all[1].market_price == -0.2
+    assert merged.all[1].market_price == pytest.approx(-0.2)
     assert tuple(cached.all) == original
     assert len(incoming.all) == 1
+
+
+@pytest.mark.parametrize(
+    "contracts",
+    [None, ["ELECTRICITY"], ["GAS"], ["ELECTRICITY", "GAS"]],
+    ids=["public", "electricity-only", "gas-only", "dual"],
+)
+@pytest.mark.parametrize("has_history", [True, False])
+async def test_previous_hour_sensor_after_cache_restore(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    contracts: list[str] | None,
+    has_history: bool,
+) -> None:
+    """Restore entry-scoped cache and publish real entity values after midnight."""
+    today = date(2026, 8, 1)
+    tz = ZoneInfo(TIMEZONE_AMSTERDAM)
+    midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
+    freezer.move_to(midnight + timedelta(minutes=15))
+    mock_frank_energie.is_authenticated = contracts is not None
+    entry = replace(mock_config_entry, options={"resolution": "PT15M"})
+    coordinator = _price_coordinator_for_cache_test(
+        mock_frank_energie, entry, contracts
+    )
+    yesterday = today - timedelta(days=1)
+    cached = _full_day_market_prices(
+        yesterday,
+        electricity=has_history and (contracts is None or "ELECTRICITY" in contracts),
+        gas=has_history and (contracts is None or "GAS" in contracts),
+        market_price=-0.1,
+    )
+    incoming = _full_day_market_prices(
+        today,
+        electricity=contracts is None or "ELECTRICITY" in contracts,
+        gas=contracts is None or "GAS" in contracts,
+        market_price=0.0,
+    )
+    coordinator.store.async_load = AsyncMock(
+        return_value={
+            "prices_today": _market_prices_to_dict(cached),
+            "prices_tomorrow": _market_prices_to_dict(incoming),
+            "last_fetch_today": (midnight - timedelta(hours=2)).isoformat(),
+            "last_fetch_tomorrow": (midnight - timedelta(hours=2)).isoformat(),
+        }
+    )
+    assert await coordinator._async_setup()
+    coordinator._fetch_prices_with_fallback = AsyncMock(return_value=incoming)
+    coordinator.data = await coordinator._async_update_data()
+
+    descriptions = {description.key: description for description in SENSOR_TYPES}
+    for key, contract in (
+        ("elec_previoushour_market", "ELECTRICITY"),
+        ("gas_previoushour_market", "GAS"),
+    ):
+        sensor = FrankEnergieSensor(coordinator, descriptions[key], entry)
+        if has_history and (contracts is None or contract in contracts):
+            assert sensor.native_value == pytest.approx(-0.1)
+        else:
+            assert sensor.native_value is None
+
+    coordinator.store.async_save.assert_awaited()
+    saved = coordinator.store.async_save.call_args.args[0]
+    sibling_entry = replace(entry, entry_id="other-price-entry")
+    sibling = _price_coordinator_for_cache_test(
+        mock_frank_energie, sibling_entry, contracts
+    )
+    sibling.store.async_load = AsyncMock(return_value=None)
+    assert not await sibling._async_setup()
+    assert sibling._static_prices_today is None
+    restored = _dict_to_market_prices(saved["prices_today"])
+    assert bool(restored.electricity.previous_hour) == bool(
+        cached.electricity.previous_hour
+    )
+    assert bool(restored.gas.previous_hour) == bool(cached.gas.previous_hour)
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+async def test_previous_day_history_survives_refresh_failure(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    maintenance: bool,
+) -> None:
+    """Retain the historical interval during throttling and maintenance."""
+    mock_frank_energie.is_authenticated = False
+    entry = replace(mock_config_entry, options={"resolution": "PT15M"})
+    coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
+    today = date(2026, 7, 21)
+    previous = _full_day_market_prices(today - timedelta(days=1), market_price=-0.2)
+    incoming = _full_day_market_prices(today, market_price=0.0)
+    tz = ZoneInfo(TIMEZONE_AMSTERDAM)
+    midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
+    freezer.move_to(midnight)
+    coordinator._static_prices_today = previous
+    coordinator.cached_prices = {
+        DATA_ELECTRICITY: previous.electricity,
+        DATA_GAS: previous.gas,
+    }
+    coordinator.cached_prices_tomorrow = incoming
+    coordinator.promote_tomorrow_prices()
+    coordinator.last_fetch_today = midnight - timedelta(hours=2)
+    fetch = AsyncMock(side_effect=RateLimitException("prices", retry_after=120))
+    coordinator._fetch_prices_with_fallback = fetch
+    # The UTC maintenance window is 02:00 local in July.
+    freezer.move_to(midnight + timedelta(minutes=120 if maintenance else 15))
+    result = await coordinator._async_update_data()
+    assert result[DATA_ELECTRICITY].all[0].market_price == pytest.approx(-0.2)
+    assert coordinator.last_fetch_today == midnight - timedelta(hours=2)
+    if maintenance:
+        fetch.assert_not_awaited()
+    else:
+        fetch.assert_awaited_once()
+        assert result[DATA_ELECTRICITY].previous_hour.market_price == pytest.approx(
+            -0.2
+        )
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        datetime(2026, 3, 29, 1, 15, tzinfo=UTC),
+        datetime(2026, 10, 25, 0, 15, tzinfo=UTC),
+        datetime(2026, 10, 25, 1, 15, tzinfo=UTC),
+    ],
+)
+def test_history_merge_across_dst_hour_boundaries(
+    freezer: FrozenDateTimeFactory, moment: datetime
+) -> None:
+    """Retain actual UTC intervals during skipped and repeated local hours."""
+    freezer.move_to(moment)
+    today = moment.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+    previous = _full_day_price_data(today - timedelta(days=1), "electricity", 60)
+    incoming = _full_day_price_data(today, "electricity", 15)
+    merged = FrankEnergieCoordinator._merge_price_history(previous, incoming, today)
+    expected_start = moment.replace(minute=0) - timedelta(hours=1)
+    assert merged.previous_hour.date_from == expected_start
+    assert merged.previous_quarter_hour.date_from == moment - timedelta(minutes=15)
+    assert len({price.date_from for price in merged.all}) == len(merged.all)

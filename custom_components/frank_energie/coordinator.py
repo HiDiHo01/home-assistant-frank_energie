@@ -2002,16 +2002,20 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         """Keep bounded history and let fresh compatible intervals replace overlaps."""
         cutoff = today - timedelta(days=2)
         cached = FrankEnergieCoordinator._price_data_after(cached, cutoff)
+        if (
+            cached is not None
+            and incoming is not None
+            and cached.energy_type
+            and incoming.energy_type
+            and cached.energy_type != incoming.energy_type
+        ):
+            cached = None
         if incoming is None or not incoming.all:
             return cached if cached is not None else incoming
         incoming = FrankEnergieCoordinator._price_data_after(incoming, cutoff)
         if incoming is None:
             return cached
-        if cached is None or (
-            cached.energy_type
-            and incoming.energy_type
-            and cached.energy_type != incoming.energy_type
-        ):
+        if cached is None:
             return incoming
 
         incoming_windows = [
@@ -2044,6 +2048,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         prices = self._static_prices_today
         today = _amsterdam_date(dt_util.utcnow())
         retained = None
+        expected_duration = timedelta(minutes=15 if self.resolution == "PT15M" else 60)
         if prices is not None:
             electricity = self._price_data_after(
                 prices.electricity, today - timedelta(days=2)
@@ -2054,6 +2059,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                     price
                     for price in electricity.all
                     if _amsterdam_date(price.date_from) < today
+                    or (
+                        price.date_till.astimezone(UTC)
+                        - price.date_from.astimezone(UTC)
+                        == expected_duration
+                    )
                 ]
             gas = self._price_data_after(prices.gas, today - timedelta(days=2))
             if (electricity is not None and electricity.all) or (
@@ -2067,9 +2077,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self.last_fetch_tomorrow = None
 
     @staticmethod
-    def _compatible_price_markets(
-        cached: MarketPrices, incoming: MarketPrices
-    ) -> bool:
+    def _compatible_price_markets(cached: MarketPrices, incoming: MarketPrices) -> bool:
         """Reject known incompatible market identities before retaining history."""
         return cached.energy_country == incoming.energy_country and (
             not cached.energy_type
@@ -3334,8 +3342,9 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         start, end = helpers.price_date_window(today)
         current_resolutions = {
             int(
-                (price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC))
-                .total_seconds()
+                (
+                    price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC)
+                ).total_seconds()
                 // 60
             )
             for price in price_series.all
@@ -3477,15 +3486,19 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
     ) -> MarketPrices | None:
         """Keep bounded compatible history on every successful price refresh."""
         previous = self._static_prices_today
-        if previous is None or new_prices is None:
+        if new_prices is None:
             return new_prices
-        if not self._compatible_price_markets(previous, new_prices):
-            return new_prices
+        if previous is not None and not self._compatible_price_markets(
+            previous, new_prices
+        ):
+            previous = None
 
         merged_electricity = self._merge_price_history(
-            previous.electricity, new_prices.electricity, today
+            previous.electricity if previous else None, new_prices.electricity, today
         )
-        merged_gas = self._merge_price_history(previous.gas, new_prices.gas, today)
+        merged_gas = self._merge_price_history(
+            previous.gas if previous else None, new_prices.gas, today
+        )
         if (
             merged_electricity is new_prices.electricity
             and merged_gas is new_prices.gas
