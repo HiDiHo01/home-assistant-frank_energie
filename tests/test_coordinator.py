@@ -5218,7 +5218,11 @@ async def test_previous_hour_prices_survive_midnight_refresh(
 ) -> None:
     """Publish real previous-hour/quarter values through rollover and refetch."""
     mock_frank_energie.is_authenticated = False
-    entry = replace(mock_config_entry, options={"resolution": f"PT{new_minutes}M"})
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        data=dict(mock_config_entry.data),
+        options={"resolution": f"PT{new_minutes}M"},
+    )
     coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
     tz = ZoneInfo(TIMEZONE_AMSTERDAM)
     midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
@@ -5329,7 +5333,11 @@ async def test_previous_hour_sensor_after_cache_restore(
     midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
     freezer.move_to(midnight + timedelta(minutes=15))
     mock_frank_energie.is_authenticated = contracts is not None
-    entry = replace(mock_config_entry, options={"resolution": "PT15M"})
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        data=dict(mock_config_entry.data),
+        options={"resolution": "PT15M"},
+    )
     coordinator = _price_coordinator_for_cache_test(
         mock_frank_energie, entry, contracts
     )
@@ -5371,7 +5379,12 @@ async def test_previous_hour_sensor_after_cache_restore(
 
     coordinator.store.async_save.assert_awaited()
     saved = coordinator.store.async_save.call_args.args[0]
-    sibling_entry = replace(entry, entry_id="other-price-entry")
+    sibling_entry = MockConfigEntry(
+        domain=entry.domain,
+        data=dict(entry.data),
+        options=dict(entry.options),
+        entry_id="other-price-entry",
+    )
     sibling = _price_coordinator_for_cache_test(
         mock_frank_energie, sibling_entry, contracts
     )
@@ -5394,7 +5407,11 @@ async def test_previous_day_history_survives_refresh_failure(
 ) -> None:
     """Retain the historical interval during throttling and maintenance."""
     mock_frank_energie.is_authenticated = False
-    entry = replace(mock_config_entry, options={"resolution": "PT15M"})
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        data=dict(mock_config_entry.data),
+        options={"resolution": "PT15M"},
+    )
     coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
     today = date(2026, 7, 21)
     previous = _full_day_market_prices(today - timedelta(days=1), market_price=-0.2)
