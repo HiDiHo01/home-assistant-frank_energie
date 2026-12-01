@@ -1983,6 +1983,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         ]
         if not remaining:
             return None
+        if len(remaining) == len(price_data.all):
+            return price_data
 
         # `price_data` (the parsed Price list) is set in __post_init__, not a
         # dataclass field, so replace(..., price_data=...) would raise
@@ -1994,13 +1996,86 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         return filtered
 
     @staticmethod
-    def _merge_prices(
-        base: PriceData | None, new_prices: PriceData | None
+    def _merge_price_history(
+        cached: PriceData | None, incoming: PriceData | None, today: date
     ) -> PriceData | None:
-        """Merge base and new prices if both exist, otherwise return the one that does."""
-        if base and new_prices:
-            return base + new_prices
-        return base or new_prices
+        """Keep bounded history and let fresh compatible intervals replace overlaps."""
+        cutoff = today - timedelta(days=2)
+        cached = FrankEnergieCoordinator._price_data_after(cached, cutoff)
+        if incoming is None or not incoming.all:
+            return cached if cached is not None else incoming
+        incoming = FrankEnergieCoordinator._price_data_after(incoming, cutoff)
+        if incoming is None:
+            return cached
+        if cached is None or (
+            cached.energy_type
+            and incoming.energy_type
+            and cached.energy_type != incoming.energy_type
+        ):
+            return incoming
+
+        incoming_windows = [
+            (price.date_from.astimezone(UTC), price.date_till.astimezone(UTC))
+            for price in incoming.all
+        ]
+        retained = [
+            price
+            for price in cached.all
+            if not any(
+                price.date_from.astimezone(UTC) < end
+                and start < price.date_till.astimezone(UTC)
+                for start, end in incoming_windows
+            )
+        ]
+        if not retained:
+            return incoming
+
+        # Use the fresh series' metadata, but keep the historical intervals
+        # at their original resolution. Never mutate either source series.
+        merged = copy.copy(incoming)
+        merged.price_data = sorted(
+            [*retained, *incoming.all],
+            key=lambda price: price.date_from.astimezone(UTC),
+        )
+        return merged
+
+    def _clear_incompatible_resolution_prices(self) -> None:
+        """Invalidate incompatible electricity intervals, retaining yesterday and gas."""
+        prices = self._static_prices_today
+        today = _amsterdam_date(dt_util.utcnow())
+        retained = None
+        if prices is not None:
+            electricity = self._price_data_after(
+                prices.electricity, today - timedelta(days=2)
+            )
+            if electricity is not None:
+                electricity = copy.copy(electricity)
+                electricity.price_data = [
+                    price
+                    for price in electricity.all
+                    if _amsterdam_date(price.date_from) < today
+                ]
+            gas = self._price_data_after(prices.gas, today - timedelta(days=2))
+            if (electricity is not None and electricity.all) or (
+                gas is not None and gas.all
+            ):
+                retained = replace(prices, electricity=electricity, gas=gas)
+        self._static_prices_today = retained
+        self._cached_prices = retained
+        self.last_fetch_today = None
+        self.cached_prices_tomorrow = None
+        self.last_fetch_tomorrow = None
+
+    @staticmethod
+    def _compatible_price_markets(
+        cached: MarketPrices, incoming: MarketPrices
+    ) -> bool:
+        """Reject known incompatible market identities before retaining history."""
+        return cached.energy_country == incoming.energy_country and (
+            not cached.energy_type
+            or not incoming.energy_type
+            or cached.energy_type == incoming.energy_type
+        )
 
     def promote_tomorrow_prices(self) -> None:
         """Promote tomorrow prices at Amsterdam midnight and clear tomorrow cache.
@@ -2051,54 +2126,22 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             self.last_fetch_tomorrow = None
             return
 
-        # Keep the combined data (yesterday + today) to prevent historical sensors
-        # from becoming None at exactly 0:00. Merge the tomorrow cache in case it
-        # never made it into an aggregation cycle before midnight.
-        #
-        # On a ValueError (resolution/energy-type mismatch) this deliberately
-        # picks tomorrow's series and drops the rest, unlike
-        # _resolve_price_data_merge_conflict's entry-level merge used in
-        # _aggregate_data. The two failure sites aren't equivalent: here,
-        # "tomorrow" genuinely *becomes* the new "today" at this exact
-        # instant, so its resolution is the correct one going forward and
-        # source_data's incompatible entries are, by definition, about to be
-        # the wrong resolution for the new day. Merging them in anyway would
-        # just reintroduce the same mismatch one call later.
-        try:
-            combined_electricity = self._merge_prices(
-                source_data.get(DATA_ELECTRICITY), prices_tomorrow.electricity
-            )
-            combined_gas = self._merge_prices(
-                source_data.get(DATA_GAS), prices_tomorrow.gas
-            )
-        except ValueError:
-            today_elec = source_data.get(DATA_ELECTRICITY)
-            today_gas = source_data.get(DATA_GAS)
-            _LOGGER.warning(
-                "Cannot merge today's and tomorrow's price data: resolution "
-                "or type mismatch (today electricity=%s gas=%s, tomorrow "
-                "electricity=%s gas=%s). This can happen on a genuine "
-                "contract resolution change, or simply because the API "
-                "returned different resolutions for the two fetches. Using "
-                "tomorrow's prices for the new day instead of merging",
-                getattr(today_elec, "resolution_minutes", None),
-                getattr(today_gas, "resolution_minutes", None),
-                getattr(prices_tomorrow.electricity, "resolution_minutes", None),
-                getattr(prices_tomorrow.gas, "resolution_minutes", None),
-            )
-            # An empty PriceData instance is truthy, so check for actual
-            # entries — the tomorrow cache holds an empty series for an
-            # energy type the user has no contract for.
-            combined_electricity = (
-                prices_tomorrow.electricity
-                if prices_tomorrow.electricity and prices_tomorrow.electricity.all
-                else source_data.get(DATA_ELECTRICITY)
-            )
-            combined_gas = (
-                prices_tomorrow.gas
-                if prices_tomorrow.gas and prices_tomorrow.gas.all
-                else source_data.get(DATA_GAS)
-            )
+        # A promoted series may already contain the new day. Preserve
+        # non-overlapping historical intervals even across resolution changes.
+        previous = self._static_prices_today
+        compatible = previous is None or self._compatible_price_markets(
+            previous, prices_tomorrow
+        )
+        combined_electricity = self._merge_price_history(
+            source_data.get(DATA_ELECTRICITY) if compatible else None,
+            prices_tomorrow.electricity,
+            new_today,
+        )
+        combined_gas = self._merge_price_history(
+            source_data.get(DATA_GAS) if compatible else None,
+            prices_tomorrow.gas,
+            new_today,
+        )
 
         updated_data = source_data.copy()
         updated_data[DATA_ELECTRICITY] = combined_electricity
@@ -2797,11 +2840,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                     "Resolution saved to options (unauthenticated API): %s",
                     value,
                 )
-                # Invalidate price cache so next refresh fetches with new resolution
-                self._static_prices_today = None
-                self.last_fetch_today = None
-                self.cached_prices_tomorrow = None
-                self.last_fetch_tomorrow = None
+                # Retain compatible history while fetching the new resolution.
+                self._clear_incompatible_resolution_prices()
                 await self.async_request_refresh()
             return
 
@@ -3132,8 +3172,9 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             self._connection_id = connection_id
             self._clear_resolution_state()
             if previous_connection_id is not None:
-                # Prices from the previous connection may use another resolution.
+                # Prices from a different connection must not be carried forward.
                 self._static_prices_today = None
+                self._cached_prices = None
                 self.last_fetch_today = None
                 self.cached_prices_tomorrow = None
                 self.last_fetch_tomorrow = None
@@ -3265,10 +3306,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             self.cached_prices = self.data
 
             if not self._is_cache_resolution_valid():
-                self._static_prices_today = None
-                self.last_fetch_today = None
-                self.cached_prices_tomorrow = None
-                self.last_fetch_tomorrow = None
+                self._clear_incompatible_resolution_prices()
                 return False
 
             return True
@@ -3292,10 +3330,23 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         ):
             return True
 
-        cached_res = price_series.resolution_minutes
+        today = _amsterdam_date(dt_util.utcnow())
+        start, end = helpers.price_date_window(today)
+        current_resolutions = {
+            int(
+                (price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC))
+                .total_seconds()
+                // 60
+            )
+            for price in price_series.all
+            if start <= price.date_from.astimezone(UTC) < end
+        }
         expected_res = 15 if self.resolution == "PT15M" else 60
+        # Old cache formats may contain only another day; retain the
+        # existing metadata check in that case.
+        cached_res = current_resolutions or {price_series.resolution_minutes}
 
-        if cached_res != expected_res:
+        if cached_res != {expected_res}:
             _LOGGER.debug(
                 "Cache resolution (%s) differs from effective resolution (%s), invalidating cache",
                 cached_res,
@@ -3371,10 +3422,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
                 self._clear_resolution_state()
 
             if not self._is_cache_resolution_valid():
-                self._static_prices_today = None
-                self.last_fetch_today = None
-                self.cached_prices_tomorrow = None
-                self.last_fetch_tomorrow = None
+                self._clear_incompatible_resolution_prices()
                 cached_data_loaded = False
 
         if not cached_data_loaded or not self._is_cache_fresh(now_utc):
@@ -3427,68 +3475,23 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
     def _carry_forward_previous_day(
         self, new_prices: MarketPrices | None, today: date
     ) -> MarketPrices | None:
-        """Preserve omitted commodities and history across local midnight.
-
-        An empty series in a partial response must not erase usable cached
-        prices for that commodity, including when resolutions differ.
-
-        Normally `promote_tomorrow_prices` merges the previous day's prices
-        with the already-cached tomorrow prices at exactly 00:00 local time,
-        so `previous_hour`/history-dependent sensors don't go unavailable.
-        But if tomorrow's prices weren't cached yet when midnight hit (late
-        API publication, a failed fetch, a restart), promotion has nothing to
-        promote, and this method's caller ends up doing a live, today-only
-        fetch instead. Without this, that fetch would replace `today - 1`'s
-        data outright and `previous_hour` would have no matching entry for
-        the entire first hour of the new day.
-        """
+        """Keep bounded compatible history on every successful price refresh."""
         previous = self._static_prices_today
         if previous is None or new_prices is None:
             return new_prices
+        if not self._compatible_price_markets(previous, new_prices):
+            return new_prices
 
-        tz_amsterdam = ZoneInfo(TIMEZONE_AMSTERDAM)
-
-        # Keep yesterday + today only; anything older would just accumulate.
-        cutoff = today - timedelta(days=2)
-
-        def preserve_series(
-            cached: PriceData | None, fetched: PriceData | None
-        ) -> PriceData | None:
-            """Preserve an omitted commodity independently of other series."""
-            if fetched is None or not fetched.all:
-                return cached if cached is not None and cached.all else fetched
-            if (
-                cached is None
-                or not cached.all
-                or cached.all[-1].date_from.astimezone(tz_amsterdam).date() >= today
-            ):
-                return fetched
-            try:
-                merged = self._merge_prices(cached, fetched)
-            except ValueError:
-                _LOGGER.debug(
-                    "Cannot carry yesterday's prices over local midnight "
-                    "(resolution or energy-type mismatch); using freshly "
-                    "fetched prices for this commodity"
-                )
-                return fetched
-            return self._price_data_after(merged, cutoff) or merged
-
-        merged_electricity = preserve_series(
-            previous.electricity, new_prices.electricity
+        merged_electricity = self._merge_price_history(
+            previous.electricity, new_prices.electricity, today
         )
-        merged_gas = preserve_series(previous.gas, new_prices.gas)
+        merged_gas = self._merge_price_history(previous.gas, new_prices.gas, today)
         if (
             merged_electricity is new_prices.electricity
             and merged_gas is new_prices.gas
         ):
             return new_prices
-        return MarketPrices(
-            electricity=merged_electricity,
-            gas=merged_gas,
-            energy_country=new_prices.energy_country,
-            energy_type=new_prices.energy_type,
-        )
+        return replace(new_prices, electricity=merged_electricity, gas=merged_gas)
 
     async def _use_cached_prices_on_fetch_failure(
         self, error: Exception, now_utc: datetime
@@ -3512,10 +3515,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         if self._is_cache_resolution_valid():
             return
         _LOGGER.debug("Invalidating cached prices after an effective resolution change")
-        self._static_prices_today = None
-        self.last_fetch_today = None
-        self.cached_prices_tomorrow = None
-        self.last_fetch_tomorrow = None
+        self._clear_incompatible_resolution_prices()
 
     async def _get_today_prices(
         self,
