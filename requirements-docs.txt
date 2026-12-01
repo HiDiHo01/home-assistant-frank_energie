@@ -22,7 +22,7 @@ pyyaml==6.0.4
     #   zensical
 tomli==2.5.0
     # via zensical
-zensical==0.1.3
+zensical==0.1.4
     # via -r requirements-docs.in
-zensical-ui==0.0.43
+zensical-ui==0.0.44
     # via zensical
