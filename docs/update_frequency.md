@@ -37,8 +37,11 @@ compatible intervals replace overlapping cached intervals; retained historical
 intervals keep their original resolution. This preserves the previous-hour
 and previous-quarter-hour sensors through midnight, including a compatible
 resolution transition. History older than yesterday is pruned when merging
-prices. Missing historical data remains unknown; the coordinator does not
-fetch additional history solely for these sensors.
+prices. If an interval is only partially superseded during a resolution
+change, do not manufacture smaller intervals from the older price; uncovered
+data remains unknown until valid intervals arrive. Missing historical data
+remains unknown; the coordinator does not fetch additional history solely
+for these sensors.
 
 ## Electricity Prices
 

@@ -5464,3 +5464,86 @@ def test_history_merge_across_dst_hour_boundaries(
     assert merged.previous_hour.date_from == expected_start
     assert merged.previous_quarter_hour.date_from == moment - timedelta(minutes=15)
     assert len({price.date_from for price in merged.all}) == len(merged.all)
+
+
+def test_history_only_cache_does_not_invalidate_tomorrow(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An old historical resolution says nothing about today's query resolution."""
+    mock_frank_energie.is_authenticated = False
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        data=dict(mock_config_entry.data),
+        options={"resolution": "PT60M"},
+    )
+    coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
+    today = date(2026, 7, 21)
+    freezer.move_to(datetime(2026, 7, 21, 12, tzinfo=UTC))
+    coordinator._static_prices_today = _full_day_market_prices(
+        today - timedelta(days=1), electricity_minutes=15
+    )
+    tomorrow = _full_day_market_prices(
+        today + timedelta(days=1), electricity_minutes=60
+    )
+    coordinator.cached_prices_tomorrow = tomorrow
+    coordinator.last_fetch_tomorrow = dt_util.utcnow()
+
+    coordinator._invalidate_cache_on_resolution_change()
+
+    assert coordinator.cached_prices_tomorrow is tomorrow
+    assert coordinator.last_fetch_tomorrow == dt_util.utcnow()
+
+
+async def test_inflight_price_fetch_cannot_overwrite_midnight_promotion(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Discard a pre-midnight response that resumes after the promotion."""
+    mock_frank_energie.is_authenticated = False
+    entry = MockConfigEntry(
+        domain=mock_config_entry.domain,
+        data=dict(mock_config_entry.data),
+        options={"resolution": "PT15M"},
+    )
+    coordinator = _price_coordinator_for_cache_test(mock_frank_energie, entry, None)
+    today = date(2026, 7, 21)
+    tz = ZoneInfo(TIMEZONE_AMSTERDAM)
+    midnight = datetime.combine(today, datetime.min.time(), tz).astimezone(UTC)
+    previous = _full_day_market_prices(today - timedelta(days=1), market_price=-0.1)
+    promoted = _full_day_market_prices(today, market_price=0.1)
+    late = _full_day_market_prices(today, market_price=0.9)
+    coordinator._static_prices_today = previous
+    coordinator.cached_prices = {
+        DATA_ELECTRICITY: previous.electricity,
+        DATA_GAS: previous.gas,
+    }
+    coordinator.cached_prices_tomorrow = promoted
+    freezer.move_to(midnight - timedelta(minutes=1))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch(*args: object, **kwargs: object) -> MarketPrices:
+        """Suspend the response while midnight promotion runs."""
+        entered.set()
+        await release.wait()
+        return late
+
+    coordinator._fetch_prices_with_fallback = AsyncMock(side_effect=fetch)
+    task = asyncio.create_task(coordinator._async_update_data())
+    try:
+        await entered.wait()
+        freezer.move_to(midnight)
+        coordinator.promote_tomorrow_prices()
+        release.set()
+        result = await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert result[DATA_ELECTRICITY].current.market_price == pytest.approx(0.1)
+    assert result[DATA_ELECTRICITY].previous_hour.market_price == pytest.approx(-0.1)
+    assert coordinator.last_fetch_tomorrow is None
