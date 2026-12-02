@@ -5469,6 +5469,41 @@ def test_midnight_promotion_discards_incompatible_forward_resolution(
     assert coordinator.last_fetch_tomorrow is None
 
 
+def test_midnight_promotion_defers_internally_mixed_electricity_intervals(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Keep yesterday and gas while waiting for a valid new-day electricity set."""
+    mock_frank_energie.is_authenticated = False
+    day = date(2026, 7, 21)
+    midnight = datetime.combine(
+        day, datetime.min.time(), ZoneInfo(TIMEZONE_AMSTERDAM)
+    ).astimezone(UTC)
+    freezer.move_to(midnight)
+    coordinator = _price_coordinator_for_cache_test(
+        mock_frank_energie, mock_config_entry, None
+    )
+    previous = _full_day_market_prices(day - timedelta(days=1), market_price=-0.1)
+    mixed = _full_day_market_prices(day, electricity_minutes=60, market_price=0.25)
+    quarter = _full_day_price_data(day, "electricity", 15, market_price=0.25)
+    mixed.electricity.price_data = [*quarter.all[:4], *mixed.electricity.all[1:]]
+    coordinator._static_prices_today = previous
+    coordinator.cached_prices = {
+        DATA_ELECTRICITY: previous.electricity,
+        DATA_GAS: previous.gas,
+    }
+    coordinator.cached_prices_tomorrow = mixed
+
+    coordinator.promote_tomorrow_prices()
+
+    assert coordinator.data[DATA_ELECTRICITY].all == previous.electricity.all
+    assert coordinator.data[DATA_ELECTRICITY].current is None
+    assert coordinator.data[DATA_GAS].current.market_price == pytest.approx(0.25)
+    assert coordinator.last_fetch_tomorrow is None
+    assert coordinator.cached_prices_tomorrow is None
+
+
 @pytest.mark.parametrize(
     ("day", "minutes", "electricity_count", "gas_count", "dst"),
     [
@@ -5634,11 +5669,13 @@ async def test_real_price_store_restarts_with_history_and_isolates_entries(
 
 
 @pytest.mark.parametrize("first_response", ["empty", "electricity-only", "gas-only"])
+@pytest.mark.parametrize("promote", [False, True])
 async def test_midnight_partial_or_empty_fetch_retains_history_until_recovery(
     mock_frank_energie: AsyncMock,
     mock_config_entry: MockConfigEntry,
     freezer: FrozenDateTimeFactory,
     first_response: str,
+    promote: bool,
 ) -> None:
     """Keep old values through an incomplete fetch and publish the next live day."""
     mock_frank_energie.is_authenticated = False
@@ -5663,6 +5700,17 @@ async def test_midnight_partial_or_empty_fetch_retains_history_until_recovery(
             market_price=0.25,
         )
     )
+    if promote:
+        previous = coordinator._static_prices_today
+        coordinator.cached_prices = {
+            DATA_ELECTRICITY: previous.electricity,
+            DATA_GAS: previous.gas,
+        }
+        coordinator.cached_prices_tomorrow = partial
+        coordinator.last_fetch_tomorrow = midnight - timedelta(hours=2)
+        coordinator.promote_tomorrow_prices()
+        assert coordinator.cached_prices_tomorrow is None
+        assert coordinator.last_fetch_tomorrow is None
     recovered = _full_day_market_prices(day, market_price=0.25)
     coordinator._fetch_price_sources = AsyncMock(
         side_effect=[(partial, None), (recovered, None)]

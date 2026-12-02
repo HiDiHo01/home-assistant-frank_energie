@@ -2142,7 +2142,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         cached: PriceData | None, incoming: PriceData | None, today: date
     ) -> PriceData | None:
         """Keep yesterday and discard incompatible retained new-day intervals."""
-        if cached is None or incoming is None or not incoming.all:
+        if incoming is None or not incoming.all:
             return FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
         tz_amsterdam = ZoneInfo(TIMEZONE_AMSTERDAM)
         resolutions = {
@@ -2151,7 +2151,20 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             if price.date_from.astimezone(tz_amsterdam).date() == today
         }
         if len(resolutions) != 1:
-            return FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
+            _LOGGER.warning(
+                "Midnight electricity prices have inconsistent current-day intervals; "
+                "waiting for a live refresh"
+            )
+            historical = copy.copy(cached) if cached is not None else None
+            if historical is not None:
+                historical.price_data = [
+                    price
+                    for price in cached.all
+                    if price.date_from.astimezone(tz_amsterdam).date() < today
+                ]
+            return FrankEnergieCoordinator._merge_price_history(historical, None, today)
+        if cached is None:
+            return FrankEnergieCoordinator._merge_price_history(None, incoming, today)
         expected = next(iter(resolutions))
         retained = copy.copy(cached)
         retained.price_data = [
