@@ -1942,10 +1942,15 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 result[DATA_GAS] = cache.prices_today.gas
 
         if prices_tomorrow is not None:
-            result[DATA_ELECTRICITY] = self._combine_price_data(
+            if cache.prices_today is not None and not self._compatible_price_markets(
+                cache.prices_today, prices_tomorrow
+            ):
+                result[DATA_ELECTRICITY] = None
+                result[DATA_GAS] = None
+            result[DATA_ELECTRICITY] = self._merge_price_intervals(
                 result[DATA_ELECTRICITY], prices_tomorrow.electricity
             )
-            result[DATA_GAS] = self._combine_price_data(
+            result[DATA_GAS] = self._merge_price_intervals(
                 result[DATA_GAS], prices_tomorrow.gas
             )
 
@@ -2007,30 +2012,54 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         return filtered
 
     @staticmethod
-    def _merge_price_history(
-        cached: PriceData | None, incoming: PriceData | None, today: date
+    def _normalize_price_intervals(series: PriceData | None) -> PriceData | None:
+        """Keep the last complete interval on duplicate or overlapping input."""
+        if series is None or not series.all:
+            return series
+
+        selected: list[Price] = []
+        for price in series.all:
+            start = price.date_from.astimezone(UTC)
+            end = price.date_till.astimezone(UTC)
+            selected = [
+                previous
+                for previous in selected
+                if previous.date_till.astimezone(UTC) <= start
+                or end <= previous.date_from.astimezone(UTC)
+            ]
+            selected.append(price)
+        if len(selected) == len(series.all) and all(
+            item is original for item, original in zip(selected, series.all)
+        ):
+            return series
+        normalized = copy.copy(series)
+        normalized.price_data = sorted(
+            selected, key=lambda price: price.date_from.astimezone(UTC)
+        )
+        return normalized
+
+    @staticmethod
+    def _merge_price_intervals(
+        cached: PriceData | None, incoming: PriceData | None
     ) -> PriceData | None:
-        """Keep bounded history and let fresh compatible intervals replace overlaps."""
-        cutoff = today - timedelta(days=2)
-        cached = FrankEnergieCoordinator._price_data_after(cached, cutoff)
+        """Prefer complete incoming intervals without changing either source."""
+        cached = FrankEnergieCoordinator._normalize_price_intervals(cached)
+        incoming = FrankEnergieCoordinator._normalize_price_intervals(incoming)
         if (
             cached is not None
             and incoming is not None
-            and cached.energy_type
-            and incoming.energy_type
-            and cached.energy_type != incoming.energy_type
+            and (
+                cached.energy_type
+                and incoming.energy_type
+                and cached.energy_type != incoming.energy_type
+            )
         ):
             cached = None
         if incoming is None or not incoming.all:
             return cached if cached is not None else incoming
-        incoming = FrankEnergieCoordinator._price_data_after(incoming, cutoff)
-        if incoming is None:
-            return cached
         if cached is None:
             return incoming
 
-        # Retain complete original intervals only. Splitting a price when a
-        # partial response changes its resolution would invent new intervals.
         incoming_windows = [
             (price.date_from.astimezone(UTC), price.date_till.astimezone(UTC))
             for price in incoming.all
@@ -2046,15 +2075,25 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         ]
         if not retained:
             return incoming
-
-        # Use the fresh series' metadata, but keep the historical intervals
-        # at their original resolution. Never mutate either source series.
         merged = copy.copy(incoming)
         merged.price_data = sorted(
             [*retained, *incoming.all],
             key=lambda price: price.date_from.astimezone(UTC),
         )
         return merged
+
+    @staticmethod
+    def _merge_price_history(
+        cached: PriceData | None, incoming: PriceData | None, today: date
+    ) -> PriceData | None:
+        """Keep bounded history and let fresh compatible intervals replace overlaps."""
+        cutoff = today - timedelta(days=2)
+        cached = FrankEnergieCoordinator._price_data_after(cached, cutoff)
+        if incoming is None or not incoming.all:
+            return FrankEnergieCoordinator._merge_price_intervals(cached, incoming)
+        incoming = FrankEnergieCoordinator._price_data_after(incoming, cutoff)
+        # An original interval cannot be cut into newly priced subintervals.
+        return FrankEnergieCoordinator._merge_price_intervals(cached, incoming)
 
     def _clear_incompatible_resolution_prices(self) -> None:
         """Invalidate incompatible electricity intervals, retaining yesterday and gas."""
@@ -2097,6 +2136,32 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             or not incoming.energy_type
             or cached.energy_type == incoming.energy_type
         )
+
+    @staticmethod
+    def _electricity_for_promotion(
+        cached: PriceData | None, incoming: PriceData | None, today: date
+    ) -> PriceData | None:
+        """Keep yesterday and discard incompatible retained new-day intervals."""
+        if cached is None or incoming is None or not incoming.all:
+            return FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
+        tz_amsterdam = ZoneInfo(TIMEZONE_AMSTERDAM)
+        resolutions = {
+            price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC)
+            for price in incoming.all
+            if price.date_from.astimezone(tz_amsterdam).date() == today
+        }
+        if len(resolutions) != 1:
+            return FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
+        expected = next(iter(resolutions))
+        retained = copy.copy(cached)
+        retained.price_data = [
+            price
+            for price in cached.all
+            if price.date_from.astimezone(tz_amsterdam).date() != today
+            or price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC)
+            == expected
+        ]
+        return FrankEnergieCoordinator._merge_price_history(retained, incoming, today)
 
     def promote_tomorrow_prices(self) -> None:
         """Promote tomorrow prices at Amsterdam midnight and clear tomorrow cache.
@@ -2153,7 +2218,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         compatible = previous is None or self._compatible_price_markets(
             previous, prices_tomorrow
         )
-        combined_electricity = self._merge_price_history(
+        combined_electricity = self._electricity_for_promotion(
             source_data.get(DATA_ELECTRICITY) if compatible else None,
             prices_tomorrow.electricity,
             new_today,
@@ -2428,10 +2493,14 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                     "No public prices available yet, skipping fallback to cached prices"
                 )
                 return None
-            public_prices = getattr(self, "_cached_prices", None) or MarketPrices(
-                electricity=PriceData([], "electricity"),
-                gas=PriceData([], "gas"),
-                energy_country=country_code or "NL",
+            public_prices = (
+                getattr(self, "_cached_prices", None)
+                or self._static_prices_today
+                or MarketPrices(
+                    electricity=PriceData([], "electricity"),
+                    gas=PriceData([], "gas"),
+                    energy_country=country_code or "NL",
+                )
             )
 
         if not self.api.is_authenticated:
@@ -3170,6 +3239,20 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         self.store = price_cache_store(hass, config_entry.entry_id)
 
         self._resolution_state_connection_id: str | None = None
+        self._price_site_reference: str | None = self.site_reference
+
+    def _discard_prices_for_identity_change(self) -> None:
+        """Clear every reference to prices from a different selected site."""
+        self._static_prices_today = None
+        self._cached_prices = None
+        self.cached_prices = None
+        self.cached_prices_today = None
+        if self.data is not None:
+            self.data[DATA_ELECTRICITY] = None
+            self.data[DATA_GAS] = None
+        self.last_fetch_today = None
+        self.cached_prices_tomorrow = None
+        self.last_fetch_tomorrow = None
 
     def _clear_resolution_state(self) -> None:
         """Discard status that is not verified for the selected connection."""
@@ -3182,6 +3265,10 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
 
     def _sync_connection_id(self) -> None:
         """Synchronize from selected-site settings without clearing on outages."""
+        if self.site_reference != self._price_site_reference:
+            self._price_site_reference = self.site_reference
+            self._clear_resolution_state()
+            self._discard_prices_for_identity_change()
         settings_data = self.settings_coordinator.data
         user_data = settings_data.get(DATA_USER) if settings_data else None
         if user_data is None:
@@ -3193,17 +3280,20 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             self._connection_id = connection_id
             self._clear_resolution_state()
             if previous_connection_id is not None:
-                # Prices from a different connection must not be carried forward.
-                self._static_prices_today = None
-                self._cached_prices = None
-                self.cached_prices = None
-                self.cached_prices_today = None
-                if self.data is not None:
-                    self.data[DATA_ELECTRICITY] = None
-                    self.data[DATA_GAS] = None
-                self.last_fetch_today = None
-                self.cached_prices_tomorrow = None
-                self.last_fetch_tomorrow = None
+                self._discard_prices_for_identity_change()
+
+    def promote_tomorrow_prices(self) -> None:
+        """Reject prices for a superseded site before midnight promotion."""
+        self._sync_connection_id()
+        super().promote_tomorrow_prices()
+
+    def _cache_matches_selected_site(self, cached_data: dict[str, Any]) -> bool:
+        """Accept only disk prices bound to the currently verified identity."""
+        if cached_data.get("site_reference") != self.site_reference:
+            return False
+        if self._connection_id is not None:
+            return cached_data.get("connection_id") == self._connection_id
+        return cached_data.get("connection_id") is None
 
     async def _refresh_resolution_state_after_change(self, connection_id: str) -> None:
         """Refresh published change status only for the selected connection."""
@@ -3291,6 +3381,10 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         try:
             cached_data = await self.store.async_load()
             if not cached_data:
+                return False
+
+            if not self._cache_matches_selected_site(cached_data):
+                _LOGGER.debug("Ignoring prices cached for another or unknown site")
                 return False
 
             _LOGGER.debug("Loading cached prices from disk into coordinator data")
@@ -3710,6 +3804,8 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             try:
                 await self.store.async_save(
                     {
+                        "site_reference": self.site_reference,
+                        "connection_id": self._connection_id,
                         "prices_today": _market_prices_to_dict(prices_today)
                         if prices_today
                         else None,

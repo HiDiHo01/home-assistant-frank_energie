@@ -10,10 +10,11 @@ from collections import Counter
 import inspect
 import logging
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from math import isfinite
 from typing import Any, Callable, ClassVar, Final, Generic, Optional, TypeVar, Union
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -51,6 +52,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 from python_frank_energie.models import (
     EnodeCharger,
+    Price,
     PriceData,
     SmartBattery,
     SmartBatterySummary,
@@ -137,6 +139,7 @@ from .coordinator import (
 from .helpers import (
     async_sync_contract_entities,
     known_site_contracts,
+    price_date_window,
     register_service_device,
     resolve_gas_unit,
     service_device_info,
@@ -152,6 +155,43 @@ from .statistics import lowest_window
 _DataT = TypeVar("_DataT")
 _LOGGER = logging.getLogger(__name__)
 FORMAT_DATE = "%d-%m-%Y"
+
+
+def _previous_hour_price(series: PriceData | None) -> Price | None:
+    """Find the UTC previous hour's starting interval across DST transitions."""
+    if series is None:
+        return None
+    hour_start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    previous_start = hour_start - timedelta(hours=1)
+    return next(
+        (
+            price
+            for price in series.all
+            if price.date_from.astimezone(UTC)
+            <= previous_start
+            < price.date_till.astimezone(UTC)
+        ),
+        None,
+    )
+
+
+def _price_periods_today(series: PriceData | None) -> int:
+    """Count price intervals starting on the current Amsterdam calendar day."""
+    if series is None:
+        return 0
+    today = dt_util.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+    start, end = price_date_window(today)
+    return sum(start <= price.date_from.astimezone(UTC) < end for price in series.all)
+
+
+def _electricity_day_attributes(series: PriceData | None) -> dict[str, bool]:
+    """Mark an Amsterdam clock-change day without counting retained history."""
+    if not _price_periods_today(series):
+        return {}
+    today = dt_util.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+    start, end = price_date_window(today)
+    return {"DST": True} if end - start != timedelta(days=1) else {}
+
 
 _INSIGHT_SENSOR_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -2171,8 +2211,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         value_fn=lambda data: (
-            data[DATA_ELECTRICITY].previous_hour.total
-            if data[DATA_ELECTRICITY].previous_hour
+            price.total
+            if (price := _previous_hour_price(data[DATA_ELECTRICITY]))
             else None
         ),
         entity_registry_enabled_default=True,
@@ -2579,13 +2619,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         icon="mdi:numeric-0-box-multiple",
         suggested_display_precision=0,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data[DATA_ELECTRICITY].length,
-        attr_fn=lambda data: (
-            {"DST": True}
-            if data[DATA_ELECTRICITY].length == 25
-            or data[DATA_ELECTRICITY].length == 49
-            else {}
-        ),
+        value_fn=lambda data: _price_periods_today(data[DATA_ELECTRICITY]),
+        attr_fn=lambda data: _electricity_day_attributes(data[DATA_ELECTRICITY]),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
     ),
@@ -2596,7 +2631,9 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=0,
         state_class=SensorStateClass.MEASUREMENT,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: data[DATA_GAS].length if data[DATA_GAS] else None,
+        value_fn=lambda data: (
+            _price_periods_today(data[DATA_GAS]) if data[DATA_GAS] else None
+        ),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
     ),
@@ -2608,8 +2645,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         value_fn=lambda data: (
-            data[DATA_ELECTRICITY].previous_hour.market_price
-            if data[DATA_ELECTRICITY].previous_hour
+            price.market_price
+            if (price := _previous_hour_price(data[DATA_ELECTRICITY]))
             else None
         ),
         entity_registry_enabled_default=True,
@@ -2665,9 +2702,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
         value_fn=lambda data: (
-            data[DATA_GAS].previous_hour.total
-            if data[DATA_GAS] and data[DATA_GAS].previous_hour
-            else None
+            price.total if (price := _previous_hour_price(data[DATA_GAS])) else None
         ),
         entity_registry_enabled_default=True,
     ),
@@ -2695,8 +2730,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
         value_fn=lambda data: (
-            data[DATA_GAS].previous_hour.market_price
-            if data[DATA_GAS] and data[DATA_GAS].previous_hour
+            price.market_price
+            if (price := _previous_hour_price(data[DATA_GAS]))
             else None
         ),
         entity_registry_enabled_default=True,

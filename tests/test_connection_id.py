@@ -121,6 +121,8 @@ def _cached_payload() -> dict[str, object]:
             }
         )
     return {
+        "site_reference": "site-alpha",
+        "connection_id": "electricity-alpha",
         "prices_today": {
             "electricity": prices,
             "gas": [],
