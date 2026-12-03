@@ -32,6 +32,23 @@ The workflow uses Ubuntu 24.04 because GitHub publishes interpreter builds for b
 
 `poetry.lock` is authoritative for reproducibility. Update Home Assistant and the matching `pytest-homeassistant` version together, regenerate the lockfile with the pinned Poetry version, and rerun the required 3.14.10 job plus the experimental 3.15.2 job. Record the actual interpreter and dependency versions with the results. The existing three skipped teardown cases remain visible in pytest's summary.
 
+## Documentation dependency lock
+
+On Linux x64 with Python 3.14 and uv **0.13.12**, regenerate the committed documentation lock when changing the input or approved resolved dependencies:
+
+```sh
+uv --version
+uv pip compile --python-version 3.14 --only-binary :all: --generate-hashes requirements-docs.in -o requirements-docs.txt
+python -m venv .venv-docs
+. .venv-docs/bin/activate
+python -m pip install --only-binary :all: --require-hashes -r requirements-docs.txt
+python -m pip check
+python .github/helpers/check_docs_lock.py
+zensical build --clean
+```
+
+Check the exact uv version before regeneration and review the lock diff for unexpected version changes. Do not pass `--upgrade` unless upgrades are in scope. The helper downloads only hash-verified wheels, then tests invalid temporary locks offline; it does not modify the committed lock. Keep the environment separate from Home Assistant and run the existing workflow tests in the locked Home Assistant development environment. The Pages workflow must consume, not regenerate, the reviewed lock.
+
 ## Remote development when local Git or dependencies are unavailable
 
 After the workflow change has been merged, open **Actions → Flake8 and pytest

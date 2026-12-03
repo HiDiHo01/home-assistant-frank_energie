@@ -381,6 +381,13 @@ For external dependencies:
 
 Do not vendor a library or introduce a new dependency without a clear technical justification.
 
+### Documentation dependency locks
+
+* Keep the documentation dependency input in `requirements-docs.in` and the generated exact, transitively resolved SHA-256 lock in `requirements-docs.txt`.
+* Regenerate with the pinned uv version and command in [the developer guide](docs/developer.md#documentation-dependency-lock). Preserve existing resolved versions unless explicitly updating them; never invent artifact hashes.
+* Install from the committed lock with both `--require-hashes` and `--only-binary :all:`. Do not bypass dependency resolution or hash checks, regenerate the trusted lock as part of normal deployment, or suppress the corresponding scanner finding.
+* Validate clean installation, `pip check`, Zensical and combined Pages builds, offline negative pip checks and workflow regression tests. Document the final scanner outcome separately.
+
 ## 12. Services, actions, and events
 
 Follow current Home Assistant terminology and APIs.
