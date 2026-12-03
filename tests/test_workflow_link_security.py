@@ -15,6 +15,7 @@ from threading import Thread
 from typing import cast
 
 import pytest
+import pytest_socket
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/link-check.yml"
@@ -118,8 +119,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def test_certificate(tmp_path: Path) -> tuple[Path, Path]:
-    """Generate an ephemeral trusted loopback certificate and private key."""
+def test_certificate(tmp_path: Path, socket_enabled: None) -> tuple[Path, Path]:
+    """Generate a certificate and permit only loopback sockets for this test."""
+    # The HA plugin blocks socket creation even for local HTTP servers.
+    # Use the function-scoped socket fixture; retain host restrictions.
+    pytest_socket.socket_allow_hosts(["127.0.0.1", "::1"], allow_unix_socket=True)
     certificate = tmp_path / "certificate.pem"
     key = tmp_path / "key.pem"
     subprocess.run(
