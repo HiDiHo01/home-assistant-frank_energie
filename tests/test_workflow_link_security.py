@@ -1,0 +1,277 @@
+"""Verify the Lychee workflow's actual curl transport and integrity controls."""
+
+import os
+import re
+import select
+import shlex
+import socket
+import ssl
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from typing import cast
+
+import pytest
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/link-check.yml"
+ASSET_URL = "https://api.github.com/repos/lycheeverse/lychee/releases/assets/744397476"
+AUTHORIZATION = "Bearer synthetic-test-token"
+PAYLOAD = b"synthetic release archive"
+
+
+def _install_script() -> str:
+    """Read the actual release installation step, not a copied command."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["link-check"]["steps"]
+    return next(
+        step["run"]
+        for step in steps
+        if step["name"] == "Install verified Lychee nightly release"
+    )
+
+
+def _download_arguments() -> list[str]:
+    """Parse the workflow's shell command with its real quoting."""
+    script = _install_script().replace("\\\n", " ")
+    match = re.search(r"(?m)^\s*curl [^\n]+", script)
+    assert match is not None
+    return shlex.split(match.group())
+
+
+def _assert_transport_policy(args: list[str]) -> None:
+    """Require exclusive HTTPS and reject options that weaken TLS or auth."""
+    assert args[:2] == ["curl", "--disable"]
+    assert "--location" in args
+    for option in ("--proto", "--proto-redir"):
+        assert args.count(option) == 1
+        assert args[args.index(option) + 1] == "=https"
+    assert not {"--insecure", "-k", "--location-trusted", "-K", "--config"} & set(args)
+
+
+def test_lychee_download_enforces_transport_policy() -> None:
+    """Protect the workflow's actual protocol restrictions and pinned URL."""
+    args = _download_arguments()
+    _assert_transport_policy(args)
+    assert args[-1] == ASSET_URL
+    script = _install_script()
+    assert script.index("curl ") < script.index("sha256sum --check")
+    assert script.index("sha256sum --check") < script.index("tar -xzf")
+    assert script.index("tar -xzf") < script.index("install -m 0755")
+
+
+@pytest.mark.parametrize("option", ("--proto", "--proto-redir"))
+def test_transport_policy_rejects_missing_or_weaker_options(option: str) -> None:
+    """Fail if either mandatory option is removed or permits HTTP."""
+    args = _download_arguments()
+    index = args.index(option)
+    with pytest.raises(AssertionError):
+        _assert_transport_policy(args[:index] + args[index + 2 :])
+    args[index + 1] = "=https,http"
+    with pytest.raises(AssertionError):
+        _assert_transport_policy(args)
+
+
+@pytest.mark.parametrize("option", ("--insecure", "-k", "--location-trusted"))
+def test_transport_policy_rejects_unsafe_options(option: str) -> None:
+    """Reject explicit bypasses of certificate or credential protection."""
+    with pytest.raises(AssertionError):
+        _assert_transport_policy([*_download_arguments(), option])
+
+
+class _RecordingServer(ThreadingHTTPServer):
+    """Serve a synthetic asset or redirect and record received authorization."""
+
+    redirect: str | None = None
+
+    def __init__(self) -> None:
+        """Bind an ephemeral IPv4 loopback port and initialize request storage."""
+        self.authorizations: list[str | None] = []
+        super().__init__(("127.0.0.1", 0), _Handler)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Return a controlled response without logging credentials."""
+
+    def do_GET(self) -> None:
+        """Record the request and return the configured response."""
+        server = cast(_RecordingServer, self.server)
+        server.authorizations.append(self.headers.get("Authorization"))
+        if server.redirect is not None:
+            self.send_response(302)
+            self.send_header("Location", server.redirect)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(PAYLOAD)))
+        self.end_headers()
+        self.wfile.write(PAYLOAD)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Avoid writing synthetic authorization or request data to stderr."""
+
+
+@pytest.fixture
+def test_certificate(tmp_path: Path) -> tuple[Path, Path]:
+    """Generate an ephemeral trusted loopback certificate and private key."""
+    certificate = tmp_path / "certificate.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(certificate),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+    return certificate, key
+
+
+@contextmanager
+def _https_server(
+    certificate: tuple[Path, Path], redirect: str | None = None
+) -> Iterator[_RecordingServer]:
+    """Serve TLS on loopback and shut down the listener even after failure."""
+    with _RecordingServer() as server:
+        server.redirect = redirect
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+
+def _url(server: _RecordingServer, host: str = "127.0.0.1") -> str:
+    """Return a loopback HTTPS URL with the server's actual port."""
+    return f"https://{host}:{server.server_port}/asset"
+
+
+def _curl(
+    url: str, certificate: Path, output: Path, *, trust: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Execute the actual workflow arguments against an isolated test server."""
+    args = _download_arguments()
+    args[-1] = url
+    args[args.index("--output") + 1] = str(output)
+    args[args.index("Authorization: Bearer $GITHUB_TOKEN")] = (
+        f"Authorization: {AUTHORIZATION}"
+    )
+    # Avoid retries and proxies in tests; retain the production protocol flags.
+    args[args.index("--retry") + 1] = "0"
+    args.extend(("--noproxy", "*"))
+    if trust:
+        args.extend(("--cacert", str(certificate)))
+    return subprocess.run(args, capture_output=True, text=True, timeout=10, check=False)
+
+
+def test_https_redirect_preserves_origin_credential_isolation(
+    test_certificate: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Follow HTTPS across origins without forwarding authorization."""
+    with _https_server(test_certificate) as destination:
+        with _https_server(test_certificate, _url(destination, "localhost")) as source:
+            output = tmp_path / "asset"
+            result = _curl(_url(source), test_certificate[0], output)
+            assert result.returncode == 0, result.stderr
+            assert output.read_bytes() == PAYLOAD
+            assert source.authorizations == [AUTHORIZATION]
+            assert destination.authorizations == [None]
+
+
+@pytest.mark.parametrize("scheme", ("http", "ftp", "ftps"))
+def test_insecure_redirect_never_connects(
+    scheme: str, test_certificate: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Reject forbidden schemes before connecting to the listening socket."""
+    with socket.socket() as sink:
+        sink.bind(("127.0.0.1", 0))
+        sink.listen()
+        redirect = f"{scheme}://127.0.0.1:{sink.getsockname()[1]}/asset"
+        with _https_server(test_certificate, redirect) as source:
+            result = _curl(_url(source), test_certificate[0], tmp_path / "asset")
+            assert result.returncode == 1, result.stderr
+            assert "protocol" in result.stderr.lower()
+            assert source.authorizations == [AUTHORIZATION]
+            assert not select.select([sink], [], [], 0)[0]
+
+
+def test_initial_http_connection_is_rejected(
+    test_certificate: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Require HTTPS even when the initial URL itself is insecure."""
+    with socket.socket() as sink:
+        sink.bind(("127.0.0.1", 0))
+        sink.listen()
+        url = f"http://127.0.0.1:{sink.getsockname()[1]}/asset"
+        result = _curl(url, test_certificate[0], tmp_path / "asset")
+        assert result.returncode == 1, result.stderr
+        assert "protocol" in result.stderr.lower()
+        assert not select.select([sink], [], [], 0)[0]
+
+
+def test_untrusted_tls_certificate_is_rejected(
+    test_certificate: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Reject an untrusted certificate without sending an HTTP request."""
+    with _https_server(test_certificate) as source:
+        result = _curl(
+            _url(source), test_certificate[0], tmp_path / "asset", trust=False
+        )
+        assert result.returncode == 60, result.stderr
+        assert not source.authorizations
+
+
+def test_bad_archive_digest_stops_actual_install_script(
+    test_certificate: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Run the actual install script; a bad digest must block extraction."""
+    with _https_server(test_certificate) as source:
+        script = _install_script().replace(ASSET_URL, _url(source))
+        environment = {
+            **os.environ,
+            "GITHUB_TOKEN": "synthetic-test-token",
+            "LYCHEE_SHA256": "0" * 64,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_PATH": str(tmp_path / "github-path"),
+            "CURL_CA_BUNDLE": str(test_certificate[0]),
+            "NO_PROXY": "*",
+            "no_proxy": "*",
+        }
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", script],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert "FAILED" in result.stdout
+        assert source.authorizations == [AUTHORIZATION]
+        assert not (tmp_path / "lychee-extract").exists()
+        assert not (tmp_path / "lychee-bin").exists()
+        assert not (tmp_path / "github-path").exists()

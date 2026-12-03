@@ -47,6 +47,10 @@ If all meaningful changes are already present with equivalent behavior, cite the
 - Do not imply that Sourcery/CodeRabbit/Codex has approved a PR when a bot is rate-limited, pending, or failed.
 - If explicitly asked to fix comments, follow the target repository's issue tracking and security-disclosure policy. Never create a public tracking issue for a confidential vulnerability.
 
+## External CI download review
+
+Apply the [external CI download transport policy](../../../AGENTS.md#external-ci-download-transport-security). Inspect the effective curl argument list, HTTPS-only initial and redirect schemes, TLS verification, credential forwarding, egress limits and hash-before-execution ordering. Require real loopback curl regression evidence, not just string matching. Verify the final-head scanner finding separately from the Quality Gate.
+
 ## Retrieving SonarQube Cloud findings
 
 When a PR's SonarQube Cloud check reports open findings but does not expose
