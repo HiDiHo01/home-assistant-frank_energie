@@ -17,6 +17,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Temporary read-only bootstrap for issue #520; remove after committing the lock.
+  generate-docs-lock:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # @v6
+        with:
+          python-version: "3.14"
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # @v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Generate documentation lock
+        run: |
+          uv --version
+          uv pip compile --python-version 3.14 --only-binary :all: --generate-hashes requirements-docs.in -o requirements-docs.txt
+          cat requirements-docs.txt
+      - name: Upload generated lock for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-lock-bootstrap
+          path: requirements-docs.txt
+          if-no-files-found: error
+
   build:
     name: Build Jekyll website and Zensical documentation
     runs-on: ubuntu-latest
@@ -46,7 +80,18 @@ jobs:
           python-version: "3.14"
 
       - name: Install documentation dependencies
-        run: "python -m pip install --disable-pip-version-check --only-binary :all: -r requirements-docs.txt"
+        run: >-
+          python -m pip install
+          --disable-pip-version-check
+          --only-binary :all:
+          --require-hashes
+          -r requirements-docs.txt
+
+      - name: Verify installed documentation dependencies
+        run: python -m pip check
+
+      - name: Verify rejection of invalid documentation locks
+        run: python .github/helpers/check_docs_lock.py
 
       - name: Build Zensical documentation
         run: zensical build --clean

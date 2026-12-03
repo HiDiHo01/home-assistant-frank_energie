@@ -21,6 +21,10 @@ The integration depends on the separately maintained [python-frank-energie libra
 6. Validate against the configured Python/Home Assistant CI matrix; include focused regression tests, the full pytest suite when feasible, Ruff/Flake8, HACS/hassfest, and dependency consistency checks as applicable.
 7. Inspect the final diff for accidental dependency upgrades, new permissions, changes to public behavior, and secrets.
 
+## Documentation-only dependencies
+
+For the isolated Zensical/Pages build, follow the documentation dependency-locking policy in `AGENTS.md` and the pinned regeneration procedure in [the developer guide](../../../docs/developer.md#documentation-dependency-lock). Do not modify the runtime manifest or Poetry lock for a documentation-only change. Run the workflow regressions and actual hash-enforced installation and rejection checks; verify the combined Pages build and scanner result on the final candidate.
+
 ## Smart HVAC release gate
 
 For the authenticated Smart heating / Slim verwarmen entity, follow
