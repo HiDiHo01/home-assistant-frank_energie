@@ -2150,7 +2150,9 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             for price in incoming.all
             if price.date_from.astimezone(tz_amsterdam).date() == today
         }
-        if len(resolutions) != 1:
+        if not resolutions:
+            return FrankEnergieCoordinator._merge_price_history(cached, incoming, today)
+        if len(resolutions) > 1:
             _LOGGER.warning(
                 "Midnight electricity prices have inconsistent current-day intervals; "
                 "waiting for a live refresh"
@@ -3302,11 +3304,12 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
 
     def _cache_matches_selected_site(self, cached_data: dict[str, Any]) -> bool:
         """Accept only disk prices bound to the currently verified identity."""
-        if cached_data.get("site_reference") != self.site_reference:
-            return False
-        if self._connection_id is not None:
-            return cached_data.get("connection_id") == self._connection_id
-        return cached_data.get("connection_id") is None
+        return (
+            "site_reference" in cached_data
+            and "connection_id" in cached_data
+            and cached_data["site_reference"] == self.site_reference
+            and cached_data["connection_id"] == self._connection_id
+        )
 
     async def _refresh_resolution_state_after_change(self, connection_id: str) -> None:
         """Refresh published change status only for the selected connection."""
@@ -3556,7 +3559,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
                 self._clear_incompatible_resolution_prices()
                 cached_data_loaded = False
 
-        if not cached_data_loaded or not self._is_cache_fresh(now_utc):
+        if not cached_data_loaded or not self._is_cache_fresh(dt_util.utcnow()):
             _LOGGER.debug("No fresh cache found, performing initial API fetch")
             await super().async_config_entry_first_refresh()
         else:
@@ -3629,13 +3632,16 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         return replace(new_prices, electricity=merged_electricity, gas=merged_gas)
 
     async def _use_cached_prices_on_fetch_failure(
-        self, error: Exception, now_utc: datetime
+        self, error: Exception, day: date
     ) -> MarketPrices:
-        """Preserve a live price cache on fetch failures without hiding throttles."""
+        """Normalize typed failures before selecting a fresh compatible cache."""
         if not isinstance(error, RateLimitException):
             await self._handle_fetch_exceptions(error)
+        elif _amsterdam_date(dt_util.utcnow()) != day:
+            raise rate_limit_update_failed(error, self.update_interval) from error
+        self._ensure_price_refresh_day(day)
         cached = self._static_prices_today
-        if cached is not None and self._cached_prices_active(cached, now_utc):
+        if cached is not None and self._cached_prices_active(cached, dt_util.utcnow()):
             _LOGGER.warning(
                 "Failed to fetch today prices, falling back to cached data: %s",
                 error,
@@ -3696,8 +3702,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         except _PriceRefreshSuperseded:
             raise
         except Exception as err:
-            self._ensure_price_refresh_day(today)
-            return await self._use_cached_prices_on_fetch_failure(err, now_utc)
+            return await self._use_cached_prices_on_fetch_failure(err, today)
 
     async def _async_update_data(self) -> FrankEnergieData:
         """Fetch prices without publishing data superseded by midnight."""
@@ -3705,11 +3710,20 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             return await self._refresh_price_data()
         except _PriceRefreshSuperseded:
             self.promote_tomorrow_prices()
-            if self.data is not None and self._cached_prices_active(
-                self._static_prices_today, dt_util.utcnow()
-            ):
+            if self.data is not None and self._published_prices_active():
                 return self.data
             raise UpdateFailed("Price refresh crossed local midnight") from None
+
+    def _published_prices_active(self) -> bool:
+        """Validate the exact snapshot returned after midnight supersession."""
+        if self.data is None:
+            return False
+        snapshot = MarketPrices(
+            electricity=self.data.get(DATA_ELECTRICITY),
+            gas=self.data.get(DATA_GAS),
+            energy_country=self.country_code or "NL",
+        )
+        return self._cached_prices_active(snapshot, dt_util.utcnow())
 
     async def _refresh_price_data(self) -> FrankEnergieData:
         """Refresh the current Amsterdam-local day's price data."""

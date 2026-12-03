@@ -31,6 +31,11 @@ in memory and survive entry reloads within the running Home Assistant process.
 
 ## Previous-day price history
 
+On upgrade, legacy price caches without explicit site and connection identity
+fields cannot establish ownership and are ignored. If the first live response
+lacks the previous-hour interval, that sensor remains temporarily unknown.
+Explicit null identities in a compatible public cache remain valid.
+
 The price coordinator retains available Amsterdam-local previous-day intervals
 when promoting tomorrow's prices and when refreshing today's prices. New
 compatible intervals replace overlapping cached intervals; retained historical

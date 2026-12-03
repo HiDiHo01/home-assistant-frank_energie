@@ -175,10 +175,10 @@ def _previous_hour_price(series: PriceData | None) -> Price | None:
     )
 
 
-def _price_periods_today(series: PriceData | None) -> int:
-    """Count price intervals starting on the current Amsterdam calendar day."""
+def _price_periods_today(series: PriceData | None) -> int | None:
+    """Count current-day intervals, or return unknown for an absent series."""
     if series is None:
-        return 0
+        return None
     today = dt_util.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
     start, end = price_date_window(today)
     return sum(start <= price.date_from.astimezone(UTC) < end for price in series.all)
@@ -2632,7 +2632,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         service_name=SERVICE_NAME_GAS_PRICES,
         value_fn=lambda data: (
-            _price_periods_today(data[DATA_GAS]) if data[DATA_GAS] else None
+            _price_periods_today(data[DATA_GAS])
         ),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
