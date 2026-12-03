@@ -2,11 +2,15 @@
 
 import fnmatch
 import json
+import re
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
@@ -216,3 +220,110 @@ process.stdout.write(JSON.stringify(Boolean({condition})));
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) is expected
+
+
+def _assert_docs_install_command(command: str) -> None:
+    """Require the actual pip installation to use the verified binary lock."""
+    args = shlex.split(command)
+    assert args[:4] == ["python", "-m", "pip", "install"]
+    assert "--require-hashes" in args
+    assert "--no-deps" not in args
+    assert args[args.index("--only-binary") + 1] == ":all:"
+    assert args[args.index("-r") + 1] == "requirements-docs.txt"
+
+
+def _assert_docs_lock(contents: str) -> dict[str, Requirement]:
+    """Validate logical requirements and their SHA-256 allowlists."""
+    requirements: dict[str, Requirement] = {}
+    for raw_line in contents.replace("\\\n", " ").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        requirement_text, *hashes = re.split(r"\s+(?=--hash=)", line)
+        requirement = Requirement(requirement_text)
+        specifiers = list(requirement.specifier)
+        assert len(specifiers) == 1, line
+        assert specifiers[0].operator == "==", line
+        assert "*" not in specifiers[0].version, line
+        assert not requirement.url, line
+        assert hashes, line
+        assert all(
+            re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", item) for item in hashes
+        ), line
+        name = canonicalize_name(requirement.name)
+        assert name not in requirements, line
+        requirements[name] = requirement
+    assert requirements
+    return requirements
+
+
+def test_pages_install_uses_hash_locked_binary_requirements() -> None:
+    """Reject changes that remove hash verification or bypass dependency checks."""
+    configuration = _read_configuration(".github/workflows/jekyll-gh-pages.yml")
+    steps = configuration["jobs"]["build"]["steps"]
+    commands = [
+        step["run"]
+        for step in steps
+        if step.get("name") == "Install documentation dependencies"
+    ]
+    assert len(commands) == 1
+    _assert_docs_install_command(commands[0])
+
+
+@pytest.mark.parametrize(
+    "missing_argument",
+    ("--require-hashes", "--only-binary :all:", "-r requirements-docs.txt"),
+)
+def test_pages_install_rejects_missing_lock_options(missing_argument: str) -> None:
+    """Exercise removal of each mandatory installation option."""
+    command = (
+        "python -m pip install --require-hashes --only-binary :all: "
+        "-r requirements-docs.txt"
+    )
+    with pytest.raises((AssertionError, ValueError)):
+        _assert_docs_install_command(command.replace(missing_argument, ""))
+
+
+def test_documentation_lock_contains_hashed_exact_pins() -> None:
+    """Validate the committed lock and match every declared direct dependency."""
+    contents = (REPOSITORY_ROOT / "requirements-docs.txt").read_text(encoding="utf-8")
+    requirements = _assert_docs_lock(contents)
+    for line in (
+        (REPOSITORY_ROOT / "requirements-docs.in")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ):
+        source = line.split("#", 1)[0].strip()
+        if source:
+            direct = Requirement(source)
+            assert requirements[canonicalize_name(direct.name)].specifier == (
+                direct.specifier
+            )
+
+
+@pytest.mark.parametrize(
+    "invalid_requirement",
+    (
+        "example==1.0",
+        "example>=1.0 --hash=sha256:" + "a" * 64,
+        "example==1.* --hash=sha256:" + "a" * 64,
+        "example==1.0 --hash=sha256:invalid",
+    ),
+)
+def test_documentation_lock_rejects_insecure_requirements(
+    invalid_requirement: str,
+) -> None:
+    """Reject missing hashes, invalid digests and non-exact version pins."""
+    with pytest.raises(AssertionError):
+        _assert_docs_lock(invalid_requirement)
+
+
+def test_documentation_lock_accepts_continuations_and_markers() -> None:
+    """Parse generated multi-line requirements and environment markers."""
+    contents = (
+        'example==1.0 ; python_version >= "3.14" \\\n'
+        "    --hash=sha256:" + "a" * 64 + " \\\n"
+        "    --hash=sha256:" + "b" * 64 + "\n"
+        "    # via example-input\n"
+    )
+    assert set(_assert_docs_lock(contents)) == {"example"}

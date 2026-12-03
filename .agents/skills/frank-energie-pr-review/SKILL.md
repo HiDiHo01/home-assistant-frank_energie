@@ -53,6 +53,10 @@ If all meaningful changes are already present with equivalent behavior, cite the
 - The current today and tomorrow price requests use the same selected country. An NL-today/BE-tomorrow pair assembled with `dataclasses.replace` does not establish a reachable normal request path. Require evidence of a real request, restore, or site-change path before flagging cross-country data as an introduced regression.
 - For an authorized unresolved-thread follow-up, refresh the head and unresolved thread list; classify each finding as confirmed, duplicate, fixed, pre-existing, deferred or unsupported. Reply with the concrete correction or evidence, then verify every posted reply and current resolution state. A bot can resolve threads automatically; do not mark a substantive thread resolved merely because a reply was sent. Correct a posted finding if later evidence invalidates it.
 
+## External CI download review
+
+Apply the [external CI download transport policy](../../../AGENTS.md#external-ci-download-transport-security). Inspect the effective curl argument list, HTTPS-only initial and redirect schemes, TLS verification, credential forwarding, egress limits and hash-before-execution ordering. Require real loopback curl regression evidence, not just string matching. Verify the final-head scanner finding separately from the Quality Gate.
+
 ## Retrieving SonarQube Cloud findings
 
 When a PR's SonarQube Cloud check reports open findings but does not expose

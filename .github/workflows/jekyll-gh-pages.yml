@@ -45,8 +45,24 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Create isolated documentation environment
+        run: |
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          echo "$RUNNER_TEMP/docs-venv/bin" >> "$GITHUB_PATH"
+
       - name: Install documentation dependencies
-        run: "python -m pip install --disable-pip-version-check --only-binary :all: -r requirements-docs.txt"
+        run: >-
+          python -m pip install
+          --disable-pip-version-check
+          --only-binary :all:
+          --require-hashes
+          -r requirements-docs.txt
+
+      - name: Verify installed documentation dependencies
+        run: python -m pip check
+
+      - name: Verify rejection of invalid documentation locks
+        run: python .github/helpers/check_docs_lock.py
 
       - name: Build Zensical documentation
         run: zensical build --clean

@@ -80,7 +80,8 @@ jobs:
 
           # Immutable asset ID and SHA-256 verified against the official
           # Lychee nightly release.
-          curl --fail --show-error --silent --location \
+          curl --disable --fail --show-error --silent --location \
+            --proto '=https' --proto-redir '=https' \
             --retry 3 --retry-all-errors --retry-delay 2 \
             --connect-timeout 10 --max-time 35 \
             --header "Accept: application/octet-stream" \

@@ -381,6 +381,13 @@ For external dependencies:
 
 Do not vendor a library or introduce a new dependency without a clear technical justification.
 
+### Documentation dependency locks
+
+* Keep the documentation dependency input in `requirements-docs.in` and the generated exact, transitively resolved SHA-256 lock in `requirements-docs.txt`.
+* Regenerate with the pinned uv version and command in [the developer guide](docs/developer.md#documentation-dependency-lock). Preserve existing resolved versions unless explicitly updating them; never invent artifact hashes.
+* Install from the committed lock with both `--require-hashes` and `--only-binary :all:`. Do not bypass dependency resolution or hash checks, regenerate the trusted lock as part of normal deployment, or suppress the corresponding scanner finding.
+* Validate clean installation, `pip check`, Zensical and combined Pages builds, offline negative pip checks and workflow regression tests. Document the final scanner outcome separately.
+
 ## 12. Services, actions, and events
 
 Follow current Home Assistant terminology and APIs.
@@ -551,6 +558,13 @@ To classify a failing test as pre-existing, reproduce the same test and error on
 If a tool cannot be run in the available environment, report that limitation and identify the exact unverified check.
 
 Do not add broad lint suppressions or typing ignores to conceal defects. Every necessary suppression must be narrow and justified.
+
+### External CI download transport security
+
+* Require HTTPS for initial curl downloads and every redirect: `--proto '=https' --proto-redir '=https'`. Use `--disable` as the first curl option to prevent ambient curl configuration from weakening the command.
+* Preserve TLS verification, ordinary redirect credential isolation, least-privilege tokens, blocked egress and existing endpoint allowlists. Never use `--insecure` or `--location-trusted`.
+* Verify pinned artifact SHA-256 digests before extraction or execution. HTTPS is not a substitute for artifact integrity.
+* Test actual workflow arguments and real curl behavior with isolated loopback servers, temporary trusted test certificates, synthetic credentials and bounded subprocesses. Include forbidden protocol redirects, cross-origin credential isolation, untrusted TLS and bad digest rejection. Do not rely solely on a scanner's overall Quality Gate.
 
 ### GitHub Actions SHA pinning
 
