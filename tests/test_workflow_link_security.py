@@ -78,8 +78,11 @@ def test_transport_policy_rejects_missing_or_weaker_options(option: str) -> None
 @pytest.mark.parametrize("option", ("--insecure", "-k", "--location-trusted"))
 def test_transport_policy_rejects_unsafe_options(option: str) -> None:
     """Reject explicit bypasses of certificate or credential protection."""
+    args = _download_arguments()
+    _assert_transport_policy(args)
+    args.append(option)
     with pytest.raises(AssertionError):
-        _assert_transport_policy([*_download_arguments(), option])
+        _assert_transport_policy(args)
 
 
 class _RecordingServer(ThreadingHTTPServer):
