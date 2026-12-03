@@ -33,6 +33,8 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
 
 ### Refresh, persistence and midnight rollover
 
+- Require identity keys to be present in disk payloads before comparing their values; an explicitly stored null is not a missing key. Recheck the selected site and connection around provider and persistence awaits, retain the original identity in saved data, and reject superseded results before publishing them. Validate the returned snapshot itself after midnight; an active internal cache is not proof of an active published snapshot. Distinguish zero current-day incoming intervals from inconsistent current-day durations. Use real event-loop time for bounded freezer-based barrier tests.
+
 - Issue #515: a successful midnight promotion can produce a cache containing
   both yesterday and today. A subsequent today-only live fetch must retain
   non-overlapping previous-day intervals, even when the last cached interval

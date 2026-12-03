@@ -3922,7 +3922,6 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             )
 
 
-
 class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
     """Coordinator for smart battery data."""
 

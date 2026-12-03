@@ -2631,9 +2631,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=0,
         state_class=SensorStateClass.MEASUREMENT,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: (
-            _price_periods_today(data[DATA_GAS])
-        ),
+        value_fn=lambda data: _price_periods_today(data[DATA_GAS]),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
     ),

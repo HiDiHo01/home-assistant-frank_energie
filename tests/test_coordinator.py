@@ -5974,6 +5974,28 @@ def test_history_only_cache_does_not_invalidate_tomorrow(
     assert coordinator.last_fetch_tomorrow == dt_util.utcnow()
 
 
+async def _wait_for_price_refresh_barrier(
+    entered: asyncio.Event,
+    task: asyncio.Task[FrankEnergieData],
+    timeout: float = 5,
+) -> None:
+    """Bound the barrier and surface a refresh that terminates prematurely."""
+    barrier = asyncio.create_task(entered.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, barrier}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            await task
+            raise AssertionError("Price refresh returned before reaching the barrier")
+        assert barrier in done, "Price refresh did not reach the barrier"
+    finally:
+        if not barrier.done():
+            barrier.cancel()
+        await asyncio.gather(barrier, return_exceptions=True)
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
 async def test_inflight_price_fetch_cannot_overwrite_midnight_promotion(
     mock_frank_energie: AsyncMock,
     mock_config_entry: MockConfigEntry,
@@ -6011,15 +6033,8 @@ async def test_inflight_price_fetch_cannot_overwrite_midnight_promotion(
 
     coordinator._fetch_prices_with_fallback = AsyncMock(side_effect=fetch)
     task = asyncio.create_task(coordinator._async_update_data())
-    barrier = asyncio.create_task(entered.wait())
     try:
-        done, _ = await asyncio.wait(
-            {task, barrier}, timeout=5, return_when=asyncio.FIRST_COMPLETED
-        )
-        if task in done:
-            await task
-            pytest.fail("Price refresh returned before reaching the barrier")
-        assert barrier in done, "Price refresh did not reach the barrier"
+        await _wait_for_price_refresh_barrier(entered, task)
         freezer.move_to(midnight)
         coordinator.promote_tomorrow_prices()
         release.set()
@@ -6027,10 +6042,9 @@ async def test_inflight_price_fetch_cannot_overwrite_midnight_promotion(
             result = await task
     finally:
         release.set()
-        for pending in (task, barrier):
-            if not pending.done():
-                pending.cancel()
-        await asyncio.gather(task, barrier, return_exceptions=True)
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     assert result[DATA_ELECTRICITY].current.market_price == pytest.approx(0.1)
     assert result[DATA_ELECTRICITY].previous_hour.market_price == pytest.approx(-0.1)
@@ -6213,9 +6227,7 @@ async def test_price_refresh_rejects_identity_change(
         """Change the configured site or authoritative electricity connection."""
         if change_connection:
             coordinator.settings_coordinator.data[DATA_USER] = SimpleNamespace(
-                connections=[
-                    {"connectionId": "connection-b", "segment": "ELECTRICITY"}
-                ]
+                connections=[{"connectionId": "connection-b", "segment": "ELECTRICITY"}]
             )
         else:
             hass.config_entries.async_update_entry(
@@ -6284,3 +6296,35 @@ async def test_startup_rechecks_freshness_after_resolution_await(
         await coordinator.async_config_entry_first_refresh()
     coordinator._refresh_current_resolution_state.assert_awaited_once()
     refresh.assert_awaited_once()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("outcome", ["return", "error", "timeout"])
+async def test_price_refresh_barrier_reports_early_completion_or_timeout(
+    outcome: str,
+) -> None:
+    """Exercise barrier failures using an unfrozen monotonic event-loop clock."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def refresh() -> FrankEnergieData:
+        """Finish early, fail early, or wait without reaching the barrier."""
+        if outcome == "error":
+            raise RuntimeError("Refresh failed")
+        if outcome == "timeout":
+            await release.wait()
+        return {}
+
+    task = asyncio.create_task(refresh())
+    try:
+        if outcome == "error":
+            with pytest.raises(RuntimeError, match="Refresh failed"):
+                await _wait_for_price_refresh_barrier(entered, task, 0.1)
+        else:
+            with pytest.raises(AssertionError, match="barrier"):
+                await _wait_for_price_refresh_barrier(entered, task, 0.1)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
