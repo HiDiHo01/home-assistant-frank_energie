@@ -24,14 +24,20 @@ def _require_success(result: subprocess.CompletedProcess[str]) -> None:
         raise RuntimeError(result.stdout + result.stderr)
 
 
-def _require_rejection(
-    lock: Path, wheelhouse: Path, expected_message: str
-) -> None:
+def _require_rejection(lock: Path, wheelhouse: Path, expected_message: str) -> None:
     """Require an offline resolver failure for the intended security reason."""
     result = _pip(
-        "install", "--dry-run", "--ignore-installed", "--no-index",
-        "--find-links", str(wheelhouse), "--only-binary", ":all:",
-        "--require-hashes", "-r", str(lock),
+        "install",
+        "--dry-run",
+        "--ignore-installed",
+        "--no-index",
+        "--find-links",
+        str(wheelhouse),
+        "--only-binary",
+        ":all:",
+        "--require-hashes",
+        "-r",
+        str(lock),
     )
     if result.returncode == 0 or expected_message not in result.stderr.lower():
         raise RuntimeError(
@@ -45,7 +51,9 @@ def main() -> None:
     source = Path("requirements-docs.txt")
     lines = source.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
     requirements = [
-        line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
     ]
     # Jinja2 is a required transitive dependency of Zensical, unlike the root.
     target = next(line for line in requirements if line.startswith("jinja2=="))
@@ -55,10 +63,18 @@ def main() -> None:
         root = Path(directory)
         wheels = root / "wheels"
         wheels.mkdir()
-        _require_success(_pip(
-            "download", "--only-binary", ":all:", "--require-hashes",
-            "-r", str(source), "--dest", str(wheels),
-        ))
+        _require_success(
+            _pip(
+                "download",
+                "--only-binary",
+                ":all:",
+                "--require-hashes",
+                "-r",
+                str(source),
+                "--dest",
+                str(wheels),
+            )
+        )
         variants = (
             (without_hash, "hashes are required"),
             (wrong_hash, "do not match the hashes"),
@@ -69,7 +85,8 @@ def main() -> None:
             candidate.write_text(
                 "\n".join(
                     replacement if line == target else line for line in requirements
-                ) + "\n",
+                )
+                + "\n",
                 encoding="utf-8",
             )
             _require_rejection(candidate, wheels, message)

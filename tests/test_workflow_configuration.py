@@ -286,13 +286,13 @@ def test_pages_install_rejects_missing_lock_options(missing_argument: str) -> No
 
 def test_documentation_lock_contains_hashed_exact_pins() -> None:
     """Validate the committed lock and match every declared direct dependency."""
-    contents = (REPOSITORY_ROOT / "requirements-docs.txt").read_text(
-        encoding="utf-8"
-    )
+    contents = (REPOSITORY_ROOT / "requirements-docs.txt").read_text(encoding="utf-8")
     requirements = _assert_docs_lock(contents)
-    for line in (REPOSITORY_ROOT / "requirements-docs.in").read_text(
-        encoding="utf-8"
-    ).splitlines():
+    for line in (
+        (REPOSITORY_ROOT / "requirements-docs.in")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ):
         source = line.split("#", 1)[0].strip()
         if source:
             direct = Requirement(source)

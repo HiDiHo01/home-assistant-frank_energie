@@ -45,6 +45,11 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Create isolated documentation environment
+        run: |
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          echo "$RUNNER_TEMP/docs-venv/bin" >> "$GITHUB_PATH"
+
       - name: Install documentation dependencies
         run: >-
           python -m pip install
