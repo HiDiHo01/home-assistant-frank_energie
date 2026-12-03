@@ -78,7 +78,7 @@ def main() -> None:
         variants = (
             (without_hash, "hashes are required"),
             (wrong_hash, "do not match the hashes"),
-            ("", "versions must be pinned"),
+            ("", "versions pinned with =="),
         )
         for replacement, message in variants:
             candidate = root / "requirements.txt"
