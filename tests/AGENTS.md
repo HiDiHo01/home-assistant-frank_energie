@@ -42,7 +42,8 @@ unavailable instructions rather than inventing exceptions.
   including site/device selection where relevant.
 - Use deterministic synthetic records and timezone-aware fixed dates. Use
   the freezer and Home Assistant event/time helpers instead of arbitrary
-  sleeps. Await scheduled work, cancel and await outstanding tasks, and
+  sleeps. Bound every `asyncio.Event.wait()` or other test barrier with a timeout;
+  release barriers in `finally`, cancel and await outstanding tasks, and
   verify listener/resource cleanup.
 - Keep fixtures isolated. Use temporary directories for storage and
   subprocess tests, bounded subprocess timeouts, scoped patches, and
@@ -62,7 +63,7 @@ Choose cases relevant to each behavior change:
 | Entities | Correct device/state class, units, enum options, availability, attributes and stable IDs |
 | Hardware | Discovery, reordered inventory, verified removal, rediscovery, registry ownership and cross-entry isolation |
 | Contract variants | Electricity-only, gas-only, combined and public mode where supported |
-| Prices and costs | Negative prices, genuine zero versus missing data, PT15M/PT60M, Amsterdam day boundaries and DST |
+| Prices and costs | Negative prices, genuine zero versus missing data, PT15M/PT60M overlap, 23:45 and midnight previous-hour/quarter values, Amsterdam day boundaries and DST |
 | Smart features | Independent activity, steering, connection and other resource states; missing summary versus explicit unknown |
 | Actions and diagnostics | Validated parameters, entry isolation, failure paths, no unintended requests and redaction |
 | Translations | Matching keys, enum options and placeholders across all shipped locales |

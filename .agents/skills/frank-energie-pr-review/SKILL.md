@@ -47,6 +47,12 @@ If all meaningful changes are already present with equivalent behavior, cite the
 - Do not imply that Sourcery/CodeRabbit/Codex has approved a PR when a bot is rate-limited, pending, or failed.
 - If explicitly asked to fix comments, follow the target repository's issue tracking and security-disclosure policy. Never create a public tracking issue for a confidential vulnerability.
 
+### Reachable price scenarios and review threads
+
+- Trace a proposed price fixture through the available configuration options, the pinned SDK's model/parser, the actual request, cache restore, and the consuming sensor. Only `PT15M` and `PT60M` are selectable resolutions; a fabricated zero-length interval is a hardening example until a provider response or reachable restore path establishes it as a production defect. A selectable resolution alone does not prove every raw response interval is valid.
+- The current today and tomorrow price requests use the same selected country. An NL-today/BE-tomorrow pair assembled with `dataclasses.replace` does not establish a reachable normal request path. Require evidence of a real request, restore, or site-change path before flagging cross-country data as an introduced regression.
+- For an authorized unresolved-thread follow-up, refresh the head and unresolved thread list; classify each finding as confirmed, duplicate, fixed, pre-existing, deferred or unsupported. Reply with the concrete correction or evidence, then verify every posted reply and current resolution state. A bot can resolve threads automatically; do not mark a substantive thread resolved merely because a reply was sent. Correct a posted finding if later evidence invalidates it.
+
 ## Retrieving SonarQube Cloud findings
 
 When a PR's SonarQube Cloud check reports open findings but does not expose

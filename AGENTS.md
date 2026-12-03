@@ -818,6 +818,7 @@ Review this repository as a senior Python engineer specializing in Home Assistan
 ## Correctness
 
 * Report only actionable defects introduced by the pull request.
+* Before reporting a failure from a synthetic fixture or bot comment, trace whether its inputs can arise through supported configuration, the pinned SDK, actual API responses, cache restoration or a verified lifecycle path. Distinguish defensive hardening from an observed or reachable regression.
 * Prioritize runtime exceptions, incorrect state calculations, race conditions, data loss, and regressions.
 * Verify entity availability, unique IDs, device registry identifiers, entity descriptions, and config-entry lifecycle.
 * Check migration logic for existing entity and device registry entries.
@@ -853,6 +854,7 @@ Review this repository as a senior Python engineer specializing in Home Assistan
 * Provide the affected file and line.
 * Suggest a concrete fix where practical.
 * Do not report speculative issues, stylistic preferences as bugs, or issues unrelated to the diff.
+* Correct a posted finding promptly when later evidence disproves its scenario or severity; do not leave an inaccurate merge blocker. When authorized to reply to unresolved threads, refresh their state, give an evidence-based answer or concrete fix, and verify each reply before reporting completion.
 * If no actionable defects are found, state that explicitly.
 * Never modify files or merge a pull request as part of a review.
 
