@@ -6182,3 +6182,105 @@ async def test_midnight_during_store_does_not_return_inactive_snapshot(
     coordinator.store.async_save = AsyncMock(side_effect=save)
     with pytest.raises(UpdateFailed, match="crossed local midnight"):
         await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize("switch_during_save", [False, True])
+@pytest.mark.parametrize("change_connection", [False, True])
+async def test_price_refresh_rejects_identity_change(
+    hass: HomeAssistant,
+    mock_frank_energie: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+    switch_during_save: bool,
+    change_connection: bool,
+) -> None:
+    """Reject old site or connection results across fetch and persistence awaits."""
+    mock_frank_energie.is_authenticated = True
+    entry = MockConfigEntry(domain="frank_energie", data={"site_reference": "site-a"})
+    entry.add_to_hass(hass)
+    contracts = ["ELECTRICITY"] if change_connection else ["GAS"]
+    coordinator = _price_coordinator_for_cache_test(
+        mock_frank_energie, entry, contracts
+    )
+    if change_connection:
+        coordinator._connection_id = "connection-a"
+    day = date(2026, 7, 21)
+    freezer.move_to(datetime(2026, 7, 20, 22, 15, tzinfo=UTC))
+    incoming = _full_day_market_prices(
+        day, electricity=change_connection, gas=not change_connection
+    )
+
+    def switch_identity() -> None:
+        """Change the configured site or authoritative electricity connection."""
+        if change_connection:
+            coordinator.settings_coordinator.data[DATA_USER] = SimpleNamespace(
+                connections=[
+                    {"connectionId": "connection-b", "segment": "ELECTRICITY"}
+                ]
+            )
+        else:
+            hass.config_entries.async_update_entry(
+                entry, data={"site_reference": "site-b"}
+            )
+
+    async def fetch(*args: object, **kwargs: object) -> MarketPrices:
+        """Return the old response after a possible identity switch."""
+        if not switch_during_save:
+            switch_identity()
+        return incoming
+
+    async def save(payload: dict[str, object]) -> None:
+        """Confirm persistence is bound to the original identity before switching."""
+        assert payload["site_reference"] == "site-a"
+        assert payload["connection_id"] == (
+            "connection-a" if change_connection else None
+        )
+        switch_identity()
+
+    coordinator._fetch_prices_with_fallback = AsyncMock(side_effect=fetch)
+    coordinator.store.async_save = AsyncMock(side_effect=save)
+    with pytest.raises(UpdateFailed, match="superseded by a site or connection"):
+        await coordinator._async_update_data()
+    assert coordinator._static_prices_today is None
+    assert coordinator.cached_prices is None
+    if not switch_during_save:
+        coordinator.store.async_save.assert_not_awaited()
+
+
+async def test_startup_rechecks_freshness_after_resolution_await(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A previously fresh cache cannot suppress startup after local midnight."""
+    mock_frank_energie.is_authenticated = True
+    coordinator = _price_coordinator_for_cache_test(
+        mock_frank_energie, mock_config_entry, ["ELECTRICITY"]
+    )
+    coordinator._connection_id = "connection-a"
+    midnight = datetime(2026, 7, 20, 22, tzinfo=UTC)
+    freezer.move_to(midnight - timedelta(minutes=1))
+    yesterday = _full_day_market_prices(date(2026, 7, 20))
+    coordinator._static_prices_today = yesterday
+    coordinator.last_fetch_today = midnight - timedelta(hours=2)
+    coordinator.cached_prices_tomorrow = _tomorrow_prices_for_gas_window(
+        date(2026, 7, 21)
+    )
+    coordinator.last_fetch_tomorrow = midnight - timedelta(hours=2)
+    coordinator._async_setup = AsyncMock(return_value=True)
+    coordinator._is_cache_resolution_valid = MagicMock(return_value=True)
+
+    async def verify_resolution() -> None:
+        """Resume the status request on the new Amsterdam calendar day."""
+        freezer.move_to(midnight)
+
+    coordinator._refresh_current_resolution_state = AsyncMock(
+        side_effect=verify_resolution
+    )
+    with patch.object(
+        FrankEnergieCoordinator,
+        "async_config_entry_first_refresh",
+        new_callable=AsyncMock,
+    ) as refresh:
+        await coordinator.async_config_entry_first_refresh()
+    coordinator._refresh_current_resolution_state.assert_awaited_once()
+    refresh.assert_awaited_once()

@@ -555,6 +555,10 @@ class _PriceRefreshSuperseded(Exception):
     """A price refresh was superseded by an Amsterdam-local day transition."""
 
 
+class _PriceIdentitySuperseded(Exception):
+    """A price refresh belongs to a superseded site or connection."""
+
+
 class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     """Get the latest data and update the states."""
 
@@ -887,6 +891,17 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             for item in series
         )
 
+    def _price_request_identity(self) -> tuple[str | None, str | None]:
+        """Capture the site and electricity connection for a price request."""
+        return self.site_reference, self._connection_id
+
+    def _ensure_price_request_identity(
+        self, identity: tuple[str | None, str | None]
+    ) -> None:
+        """Reject a response if its selected price identity changed."""
+        if self._price_request_identity() != identity:
+            raise _PriceIdentitySuperseded
+
     def _ensure_price_refresh_day(self, day: date) -> None:
         """Prevent an older day's suspended refresh from installing price data."""
         if _amsterdam_date(dt_util.utcnow()) != day:
@@ -985,7 +1000,9 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         # published for tomorrow, or vice versa. Keep the valid commodity and
         # retry the other rather than discarding the complete response.
         request_day = _amsterdam_date(dt_util.utcnow())
+        identity = self._price_request_identity()
         fetched = await self._fetch_tomorrow_data(tomorrow)
+        self._ensure_price_request_identity(identity)
         self._ensure_price_refresh_day(request_day)
         prices_tomorrow = self._filter_tomorrow_prices(fetched, tomorrow)
 
@@ -2494,9 +2511,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         )
 
         _LOGGER.debug("Fetching prices concurrently (use_fallback=%s)", use_fallback)
+        identity = self._price_request_identity()
         public_prices, user_prices = await self._fetch_price_sources(
             start_date, end_date, country_code
         )
+        self._ensure_price_request_identity(identity)
         public_is_live = public_prices is not None
 
         if public_prices is None:
@@ -3302,6 +3321,11 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         self._sync_connection_id()
         super().promote_tomorrow_prices()
 
+    def _price_request_identity(self) -> tuple[str | None, str | None]:
+        """Synchronize account settings before comparing the price identity."""
+        self._sync_connection_id()
+        return super()._price_request_identity()
+
     def _cache_matches_selected_site(self, cached_data: dict[str, Any]) -> bool:
         """Accept only disk prices bound to the currently verified identity."""
         return (
@@ -3321,15 +3345,15 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         self,
     ) -> ContractPriceResolutionState | None:
         """Fetch current connection status and avoid reusing another site's state."""
-        connection_id = self._connection_id
+        identity = self._price_request_identity()
+        connection_id = identity[1]
         if connection_id is None:
             self._clear_resolution_state()
             return None
 
         state = await self._fetch_contract_price_resolution_state(connection_id)
         # Account settings may change while the API request is in flight.
-        self._sync_connection_id()
-        if connection_id != self._connection_id:
+        if self._price_request_identity() != identity:
             self._clear_resolution_state()
             return None
         if state is None:
@@ -3396,6 +3420,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         """Load cached prices into data before first refresh."""
         try:
             cached_data = await self.store.async_load()
+            self._sync_connection_id()
             if not cached_data:
                 return False
 
@@ -3632,13 +3657,14 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         return replace(new_prices, electricity=merged_electricity, gas=merged_gas)
 
     async def _use_cached_prices_on_fetch_failure(
-        self, error: Exception, day: date
+        self, error: Exception, day: date, identity: tuple[str | None, str | None]
     ) -> MarketPrices:
         """Normalize typed failures before selecting a fresh compatible cache."""
         if not isinstance(error, RateLimitException):
             await self._handle_fetch_exceptions(error)
         elif _amsterdam_date(dt_util.utcnow()) != day:
             raise rate_limit_update_failed(error, self.update_interval) from error
+        self._ensure_price_request_identity(identity)
         self._ensure_price_refresh_day(day)
         cached = self._static_prices_today
         if cached is not None and self._cached_prices_active(cached, dt_util.utcnow()):
@@ -3677,12 +3703,13 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         ):
             return cached
 
+        identity = self._price_request_identity()
         try:
-            request_day = _amsterdam_date(dt_util.utcnow())
             fetched = await self._fetch_prices_with_fallback(
                 today, tomorrow, use_fallback=True
             )
-            self._ensure_price_refresh_day(request_day)
+            self._ensure_price_request_identity(identity)
+            self._ensure_price_refresh_day(today)
             prices_today = self._carry_forward_previous_day(fetched, today)
             self._update_today_prices(prices_today)
             if not self._price_fetch_used_cache and self._prices_cover_date(
@@ -3699,15 +3726,20 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
                     today,
                 )
             return prices_today
-        except _PriceRefreshSuperseded:
+        except (_PriceRefreshSuperseded, _PriceIdentitySuperseded):
             raise
         except Exception as err:
-            return await self._use_cached_prices_on_fetch_failure(err, today)
+            return await self._use_cached_prices_on_fetch_failure(err, today, identity)
 
     async def _async_update_data(self) -> FrankEnergieData:
         """Fetch prices without publishing data superseded by midnight."""
         try:
             return await self._refresh_price_data()
+        except _PriceIdentitySuperseded:
+            self._discard_prices_for_identity_change()
+            raise UpdateFailed(
+                "Price refresh superseded by a site or connection change"
+            ) from None
         except _PriceRefreshSuperseded:
             self.promote_tomorrow_prices()
             if self.data is not None and self._published_prices_active():
@@ -3732,8 +3764,8 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         tomorrow = today + timedelta(days=1)
 
         skip_api_calls = self._should_skip_api_calls(now_utc)
+        identity = self._price_request_identity()
         required_contracts = self._price_contracts()
-        self._sync_connection_id()
         self._reconcile_resolution()
         self._adjust_update_interval(now_utc)
 
@@ -3763,6 +3795,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             # Verify the account's interval before reusing prices from the cache.
             # On transient errors, retain state verified for this connection.
             fetched_resolution_state = await self._refresh_current_resolution_state()
+            self._ensure_price_request_identity(identity)
             self._ensure_price_refresh_day(today)
             data_contract_price_resolution_state = (
                 fetched_resolution_state
@@ -3774,13 +3807,41 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             prices_today = await self._get_today_prices(
                 today, tomorrow, now_utc, required_contracts
             )
+            self._ensure_price_request_identity(identity)
             self._ensure_price_refresh_day(today)
 
             prices_tomorrow = await self._refresh_tomorrow_cache(
                 today, tomorrow, now_utc
             )
+            self._ensure_price_request_identity(identity)
             self._ensure_price_refresh_day(today)
 
+        result = self._assemble_price_result(
+            prices_today, prices_tomorrow, data_contract_price_resolution_state
+        )
+        self._ensure_price_request_identity(identity)
+        self.cached_prices = result
+        self._maybe_fire_lowest_price_event(prices_today, today, now_utc)
+        self._maybe_fire_lowest_4p_event(prices_today, today, now_utc)
+        self._maybe_fire_lowest_16p_event(prices_today, today, now_utc)
+        if not skip_api_calls:
+            await self._save_price_result(
+                identity,
+                prices_today,
+                prices_tomorrow,
+                data_contract_price_resolution_state,
+            )
+        self._ensure_price_request_identity(identity)
+        self._ensure_price_refresh_day(today)
+        return result
+
+    def _assemble_price_result(
+        self,
+        prices_today: MarketPrices | None,
+        prices_tomorrow: MarketPrices | None,
+        data_contract_price_resolution_state: ContractPriceResolutionState | None,
+    ) -> FrankEnergieData:
+        """Assemble price data and settings for publication."""
         result = _empty_data()
         result[DATA_CONTRACT_PRICE_RESOLUTION_STATE] = (
             data_contract_price_resolution_state
@@ -3820,45 +3881,46 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
                 DATA_REFRESH_TOKEN_EXPIRES_AT
             )
 
-        self.cached_prices = result
-
-        # Events
-        self._maybe_fire_lowest_price_event(prices_today, today, now_utc)
-        self._maybe_fire_lowest_4p_event(prices_today, today, now_utc)
-        self._maybe_fire_lowest_16p_event(prices_today, today, now_utc)
-
-        if not skip_api_calls:
-            try:
-                await self.store.async_save(
-                    {
-                        "site_reference": self.site_reference,
-                        "connection_id": self._connection_id,
-                        "prices_today": _market_prices_to_dict(prices_today)
-                        if prices_today
-                        else None,
-                        "prices_tomorrow": _market_prices_to_dict(prices_tomorrow)
-                        if prices_tomorrow
-                        else None,
-                        "contract_price_resolution_state": _resolution_state_to_dict(
-                            data_contract_price_resolution_state
-                        )
-                        if data_contract_price_resolution_state
-                        else None,
-                        "last_fetch_today": self.last_fetch_today.isoformat()
-                        if self.last_fetch_today
-                        else None,
-                        "last_fetch_tomorrow": self.last_fetch_tomorrow.isoformat()
-                        if self.last_fetch_tomorrow
-                        else None,
-                    }
-                )
-            except Exception as err:
-                _LOGGER.warning(
-                    "Failed to save prices to disk cache: %s", err, exc_info=True
-                )
-
-        self._ensure_price_refresh_day(today)
         return result
+
+    async def _save_price_result(
+        self,
+        identity: tuple[str | None, str | None],
+        prices_today: MarketPrices | None,
+        prices_tomorrow: MarketPrices | None,
+        data_contract_price_resolution_state: ContractPriceResolutionState | None,
+    ) -> None:
+        """Persist the price result under the identity that fetched it."""
+        self._ensure_price_request_identity(identity)
+        try:
+            await self.store.async_save(
+                {
+                    "site_reference": identity[0],
+                    "connection_id": identity[1],
+                    "prices_today": _market_prices_to_dict(prices_today)
+                    if prices_today
+                    else None,
+                    "prices_tomorrow": _market_prices_to_dict(prices_tomorrow)
+                    if prices_tomorrow
+                    else None,
+                    "contract_price_resolution_state": _resolution_state_to_dict(
+                        data_contract_price_resolution_state
+                    )
+                    if data_contract_price_resolution_state
+                    else None,
+                    "last_fetch_today": self.last_fetch_today.isoformat()
+                    if self.last_fetch_today
+                    else None,
+                    "last_fetch_tomorrow": self.last_fetch_tomorrow.isoformat()
+                    if self.last_fetch_tomorrow
+                    else None,
+                }
+            )
+        except Exception as err:
+            _LOGGER.warning(
+                "Failed to save prices to disk cache: %s", err, exc_info=True
+            )
+
 
 
 class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
