@@ -559,6 +559,13 @@ If a tool cannot be run in the available environment, report that limitation and
 
 Do not add broad lint suppressions or typing ignores to conceal defects. Every necessary suppression must be narrow and justified.
 
+### External CI download transport security
+
+* Require HTTPS for initial curl downloads and every redirect: `--proto '=https' --proto-redir '=https'`. Use `--disable` as the first curl option to prevent ambient curl configuration from weakening the command.
+* Preserve TLS verification, ordinary redirect credential isolation, least-privilege tokens, blocked egress and existing endpoint allowlists. Never use `--insecure` or `--location-trusted`.
+* Verify pinned artifact SHA-256 digests before extraction or execution. HTTPS is not a substitute for artifact integrity.
+* Test actual workflow arguments and real curl behavior with isolated loopback servers, temporary trusted test certificates, synthetic credentials and bounded subprocesses. Include forbidden protocol redirects, cross-origin credential isolation, untrusted TLS and bad digest rejection. Do not rely solely on a scanner's overall Quality Gate.
+
 ### GitHub Actions SHA pinning
 
 * Always pin every external, repository-based GitHub Action and reusable workflow to a verified, full 40-character hexadecimal commit SHA. This includes `step-security/harden-runner` and actions used by composite actions.
