@@ -153,6 +153,7 @@ def _https_server(
     with _RecordingServer() as server:
         server.redirect = redirect
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(*certificate)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         worker = Thread(target=server.serve_forever, daemon=True)
