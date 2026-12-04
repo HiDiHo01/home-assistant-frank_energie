@@ -177,6 +177,8 @@ async def test_coordinator_load_cache(mock_store, mock_config_entry):
     }
 
     cached_data = {
+        "site_reference": None,
+        "connection_id": None,
         "prices_today": {
             "electricity": [raw_price],
             "gas": [],
@@ -288,6 +290,8 @@ async def test_disk_cache_matches_effective_resolution(
     }
 
     cached_data = {
+        "site_reference": None,
+        "connection_id": None,
         "prices_today": {
             "electricity": [raw_price],
             "gas": [],

@@ -44,7 +44,10 @@ unavailable instructions rather than inventing exceptions.
   the freezer and Home Assistant event/time helpers instead of arbitrary
   sleeps. Bound every `asyncio.Event.wait()` or other test barrier with a timeout;
   release barriers in `finally`, cancel and await outstanding tasks, and
-  verify listener/resource cleanup.
+  verify listener/resource cleanup. When the wall clock is frozen, verify
+  that the running loop's monotonic clock advances during the bounded wait;
+  `real_asyncio=True` alone may not affect a loop created before the freezer
+  hook. Exercise a never-reached barrier to prove the timeout expires.
 - Keep fixtures isolated. Use temporary directories for storage and
   subprocess tests, bounded subprocess timeouts, scoped patches, and
   independent config entries. Never depend on test order or a real account.

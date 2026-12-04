@@ -175,6 +175,14 @@ def _previous_hour_price(series: PriceData | None) -> Price | None:
     )
 
 
+def _previous_hour_value(series: PriceData | None, *, market: bool) -> float | None:
+    """Return the previous hour's market or all-in price when available."""
+    price = _previous_hour_price(series)
+    if price is None:
+        return None
+    return price.market_price if market else price.total
+
+
 def _price_periods_today(series: PriceData | None) -> int | None:
     """Count current-day intervals, or return unknown for an absent series."""
     if series is None:
@@ -2210,10 +2218,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=3,
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
-        value_fn=lambda data: (
-            price.total
-            if (price := _previous_hour_price(data[DATA_ELECTRICITY]))
-            else None
+        value_fn=lambda data: _previous_hour_value(
+            data[DATA_ELECTRICITY], market=False
         ),
         entity_registry_enabled_default=True,
     ),
@@ -2642,11 +2648,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         native_unit_of_measurement=UNIT_ELECTRICITY,
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
-        value_fn=lambda data: (
-            price.market_price
-            if (price := _previous_hour_price(data[DATA_ELECTRICITY]))
-            else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_ELECTRICITY], market=True),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(
@@ -2699,9 +2701,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: (
-            price.total if (price := _previous_hour_price(data[DATA_GAS])) else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_GAS], market=False),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(
@@ -2727,11 +2727,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: (
-            price.market_price
-            if (price := _previous_hour_price(data[DATA_GAS]))
-            else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_GAS], market=True),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(

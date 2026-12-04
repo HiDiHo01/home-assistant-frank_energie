@@ -1090,8 +1090,17 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, prices: MarketPrices, tomorrow: date, fetched_at: datetime
     ) -> None:
         """Keep partial commodities available while retrying missing contracts."""
+        if self._static_prices_today is not None and not self._compatible_price_markets(
+            self._static_prices_today, prices
+        ):
+            _LOGGER.warning("Ignoring tomorrow prices for a different energy market")
+            return
         resolved = prices
         previous = self.cached_prices_tomorrow
+        if previous is not None and not self._compatible_price_markets(
+            previous, prices
+        ):
+            previous = None
         if previous is not None:
             # Keep non-overlapping cached intervals, but let fresh API
             # intervals supersede overlapping records at any resolution.
@@ -1962,14 +1971,16 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             if cache.prices_today is not None and not self._compatible_price_markets(
                 cache.prices_today, prices_tomorrow
             ):
-                result[DATA_ELECTRICITY] = None
-                result[DATA_GAS] = None
-            result[DATA_ELECTRICITY] = self._merge_price_intervals(
-                result[DATA_ELECTRICITY], prices_tomorrow.electricity
-            )
-            result[DATA_GAS] = self._merge_price_intervals(
-                result[DATA_GAS], prices_tomorrow.gas
-            )
+                _LOGGER.warning(
+                    "Ignoring cached tomorrow prices for a different energy market"
+                )
+            else:
+                result[DATA_ELECTRICITY] = self._merge_price_intervals(
+                    result[DATA_ELECTRICITY], prices_tomorrow.electricity
+                )
+                result[DATA_GAS] = self._merge_price_intervals(
+                    result[DATA_GAS], prices_tomorrow.gas
+                )
 
         return result
 
@@ -2250,13 +2261,21 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         compatible = previous is None or self._compatible_price_markets(
             previous, prices_tomorrow
         )
+        if not compatible:
+            _LOGGER.warning(
+                "Midnight rollover: tomorrow prices belong to a different energy "
+                "market; discarding them and fetching today's prices live"
+            )
+            self.cached_prices_tomorrow = None
+            self.last_fetch_tomorrow = None
+            return
         combined_electricity = self._electricity_for_promotion(
-            source_data.get(DATA_ELECTRICITY) if compatible else None,
+            source_data.get(DATA_ELECTRICITY),
             prices_tomorrow.electricity,
             new_today,
         )
         combined_gas = self._merge_price_history(
-            source_data.get(DATA_GAS) if compatible else None,
+            source_data.get(DATA_GAS),
             prices_tomorrow.gas,
             new_today,
         )
@@ -2954,6 +2973,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     async def async_set_resolution(self, value: str) -> None:
         """Update resolution safely via mutation queue."""
+        self._validate_resolution(value)
         if not self.api.is_authenticated:
             if self.config_entry is not None:
                 self.hass.config_entries.async_update_entry(
@@ -3055,6 +3075,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
         await self._mutation_queue.add(_mutation)
         await self.async_request_refresh()
+
+    @staticmethod
+    def _validate_resolution(value: str) -> None:
+        """Accept only the two contract price resolutions supported by Frank."""
+        if value not in SUPPORTED_RESOLUTIONS:
+            raise ValueError("Unsupported price resolution; choose PT15M or PT60M")
 
     @property
     def resolution(self) -> str:
@@ -3371,6 +3397,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
 
     async def async_set_resolution(self, value: str) -> None:
         """Validate change eligibility against this connection's current state."""
+        self._validate_resolution(value)
         self._sync_connection_id()
         if (
             self.api.is_authenticated

@@ -47,7 +47,13 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
   persisted prices to the selected site before restoring them, and do not
   retain data across incompatible market identities.
 
-- Only `PT15M` and `PT60M` are selectable contract resolutions. A valid cached PT60M interval can partly overlap a newer PT15M interval; discarding the entire cached interval can lose its uncovered portion ([issue #517](https://github.com/HiDiHo01/home-assistant-frank_energie/issues/517)). Verify the price semantics before splitting or trimming a provider interval. Preserve complete non-overlapping intervals and represent uncovered time as missing until a justified merge is implemented. Do not invent malformed provider intervals solely from configurable resolution choices.
+- Keep today's selected market when a tomorrow response or restored cache has
+  a different `energy_country` or incompatible `energy_type`. Reject the
+  mismatched forward cache before publication or promotion, and refetch for
+  the selected market. Do not mix the two markets or replace valid today
+  prices with tomorrow's incompatible series.
+
+- Only `PT15M` and `PT60M` are selectable contract resolutions; validate both the Home Assistant select choices and direct coordinator calls before side effects. A valid cached PT60M interval can partly overlap a newer PT15M interval; discarding the entire cached interval can lose its uncovered portion ([issue #517](https://github.com/HiDiHo01/home-assistant-frank_energie/issues/517)). Verify the price semantics before splitting or trimming a provider interval. Preserve complete non-overlapping intervals and represent uncovered time as missing until a justified merge is implemented. Do not invent malformed provider intervals solely from configurable resolution choices.
 - Across awaited midnight or recovery requests, use a fresh Amsterdam-local day when applying the response. Preserve typed authentication and rate-limit errors, make the returned coordinator snapshot agree with the cache actually promoted, and check selected site/connection identity again before persisting a late result. These are separate review cases from the ordinary historical merge; verify the request, in-memory state, saved state and sensor value after release of a controlled await.
 
 - On a **partial** response, keep the already available commodity in `cached_prices_tomorrow`, retry the missing one on the **next eligible** price-coordinator refresh, and merge the new series with the retained one. When tomorrow's API data changes resolution (PT15M ↔ PT60M), **replace any old tomorrow intervals that overlap incoming intervals**, preserving unrelated intervals and the required gas window. When publishing **tomorrow** prices, validated intervals replace overlapping cached forward intervals, while active today prices and yesterday's history remain. Do not fabricate missing prices or substitute today's stale prices as tomorrow. Respect the configured release window, API rate limits, maintenance window and adaptive update interval; do not trigger extra requests from individual sensors.
@@ -65,6 +71,12 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
 7. Values at 23:45 and immediately after midnight for previous-hour/previous-quarter sensors, including missing series (unavailable rather than a fabricated zero); an in-flight midnight fetch, typed authentication/rate-limit failures, site change, save/restore and reload. Bound every test barrier and assert both the active coordinator result and persisted cache.
 
 Add these cases to the existing coordinator/diagnostics tests (e.g. `tests/test_coordinator.py`, `tests/test_diagnostics.py`), using synthetic values and deterministic `AsyncMock` sequences. Run focused tests and the current-head Ruff, Flake8/pytest and integration checks; do not claim CI green until the relevant runs finish. Avoid posting real API tokens, site references, entry IDs or unredacted diagnostic payloads.
+
+When a test freezes wall time and bounds an asyncio barrier, verify that the
+running loop's monotonic clock still advances. `real_asyncio=True` may not
+affect a loop created before the freezer hook; scope a patch of the running
+loop's `time` method to `freezegun.api.real_monotonic` during the wait and
+exercise a never-reached barrier to prove the timeout expires.
 
 ## Smart Feed-In API outcome semantics
 
