@@ -843,6 +843,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, prices: MarketPrices | None, tomorrow: date
     ) -> bool:
         """Require full electricity and gas through 06:00 for tomorrow."""
+        if (
+            prices is not None
+            and self._static_prices_today is not None
+            and not self._compatible_price_markets(self._static_prices_today, prices)
+        ):
+            return False
         return self._tomorrow_cache_matches_date(
             prices, tomorrow
         ) and self._prices_cover_date(
@@ -924,6 +930,19 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 now_local.hour,
             )
             return None
+
+        if (
+            self.cached_prices_tomorrow is not None
+            and self._static_prices_today is not None
+            and not self._compatible_price_markets(
+                self._static_prices_today, self.cached_prices_tomorrow
+            )
+        ):
+            _LOGGER.warning(
+                "Discarding cached tomorrow prices for a different energy market"
+            )
+            self.cached_prices_tomorrow = None
+            self.last_fetch_tomorrow = None
 
         # Invalidate stale cache from the previous day before re-fetching.
         # If we skip this and the API returns empty (prices not yet published),

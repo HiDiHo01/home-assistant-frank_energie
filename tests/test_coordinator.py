@@ -6220,6 +6220,39 @@ def test_tomorrow_prices_from_other_market_never_replace_today(
     assert coordinator.last_fetch_tomorrow is None
 
 
+async def test_restored_tomorrow_market_mismatch_forces_refetch(
+    mock_frank_energie: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An incompatible complete disk cache cannot suppress the next fetch."""
+    mock_frank_energie.is_authenticated = False
+    today = date(2026, 7, 20)
+    tomorrow = today + timedelta(days=1)
+    now_utc = datetime(2026, 7, 20, 12, 15, tzinfo=UTC)
+    freezer.move_to(now_utc)
+    coordinator = _price_coordinator_for_cache_test(
+        mock_frank_energie, mock_config_entry, None
+    )
+    coordinator._static_prices_today = _full_day_market_prices(today)
+    coordinator.last_fetch_today = now_utc
+    coordinator.cached_prices_tomorrow = replace(
+        _tomorrow_prices_for_gas_window(tomorrow), energy_country="BE"
+    )
+    coordinator.last_fetch_tomorrow = now_utc
+    assert not coordinator._is_cache_fresh(now_utc)
+
+    compatible = _tomorrow_prices_for_gas_window(tomorrow)
+    coordinator._fetch_tomorrow_data = AsyncMock(return_value=compatible)
+    fetched = await coordinator._refresh_tomorrow_cache(today, tomorrow, now_utc)
+    coordinator._fetch_tomorrow_data.assert_awaited_once_with(tomorrow)
+    assert fetched is not None
+    assert fetched.energy_country == "NL"
+    assert fetched.electricity.all == compatible.electricity.all
+    assert coordinator.last_fetch_tomorrow == now_utc
+    assert coordinator._is_cache_fresh(now_utc)
+
+
 async def test_price_coordinator_rejects_unsupported_resolution_before_status_fetch(
     mock_frank_energie: AsyncMock,
     mock_config_entry: MockConfigEntry,

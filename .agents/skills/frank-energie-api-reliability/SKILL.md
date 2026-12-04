@@ -50,8 +50,9 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
 - Keep today's selected market when a tomorrow response or restored cache has
   a different `energy_country` or incompatible `energy_type`. Reject the
   mismatched forward cache before publication or promotion, and refetch for
-  the selected market. Do not mix the two markets or replace valid today
-  prices with tomorrow's incompatible series.
+  the selected market. A complete forward-day window and a saved fetch marker
+  do not prove market compatibility during startup. Do not mix the two markets
+  or replace valid today prices with tomorrow's incompatible series.
 
 - Only `PT15M` and `PT60M` are selectable contract resolutions; validate both the Home Assistant select choices and direct coordinator calls before side effects. A valid cached PT60M interval can partly overlap a newer PT15M interval; discarding the entire cached interval can lose its uncovered portion ([issue #517](https://github.com/HiDiHo01/home-assistant-frank_energie/issues/517)). Verify the price semantics before splitting or trimming a provider interval. Preserve complete non-overlapping intervals and represent uncovered time as missing until a justified merge is implemented. Do not invent malformed provider intervals solely from configurable resolution choices.
 - Across awaited midnight or recovery requests, use a fresh Amsterdam-local day when applying the response. Preserve typed authentication and rate-limit errors, make the returned coordinator snapshot agree with the cache actually promoted, and check selected site/connection identity again before persisting a late result. These are separate review cases from the ordinary historical merge; verify the request, in-memory state, saved state and sensor value after release of a controlled await.
