@@ -606,6 +606,9 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         )
         self._api_resolution_state: ContractPriceResolutionState | None = None
         self._resolution_change_pending: bool = False
+        self._resolution_mutation: (
+            tuple[tuple[str | None, str | None], object] | None
+        ) = None
         self.enode_chargers: EnodeChargers | None = None
         self.data: FrankEnergieData = _empty_data()
         self.verified_inventory_ids: set[str] | None = None
@@ -616,6 +619,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self.user_electricity_enabled = False
         self.user_gas_enabled = False
         self._price_fetch_used_cache: bool = False
+        self._fresh_today_prices: MarketPrices | None = None
+        self._fresh_tomorrow_prices: MarketPrices | None = None
 
         self.cached_prices: FrankEnergieData | None = None
         self.cached_prices_today: PricesTodayCache | None = None
@@ -1043,6 +1048,13 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
         if has_electricity or has_gas:
             self._cache_tomorrow_prices(prices_tomorrow, tomorrow, now_utc)
+            if self.cached_prices_tomorrow is not None and (
+                self._static_prices_today is None
+                or self._compatible_price_markets(
+                    self._static_prices_today, prices_tomorrow
+                )
+            ):
+                self._fresh_tomorrow_prices = prices_tomorrow
         else:
             _LOGGER.debug("Tomorrow prices not yet available, retrying on next refresh")
 
@@ -1526,7 +1538,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     async def _fetch_contract_price_resolution_state(
         self, connection_id: str | None
     ) -> ContractPriceResolutionState | None:
-        """Fetch and process the contract price resolution state."""
+        """Fetch the contract status for the selected electricity connection."""
         if self._price_contracts() == {"GAS"}:
             return None
         if not self.api.is_authenticated:
@@ -1544,34 +1556,15 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 "Fetching contract price resolution state for connection ID: %s",
                 connection_id,
             )
+            request_identity = self._price_request_identity()
             resolution_state = await self.async_api_call(
                 "contract_price_resolution_state",
                 self.api.contract_price_resolution_state,
                 connection_id,
             )
-
-            self._api_resolution_state = resolution_state
-            self._resolution_change_pending = (
-                False  # change has been processed by API, reset pending flag
+            return self._accept_contract_price_resolution_state(
+                connection_id, request_identity, resolution_state
             )
-
-            # resolution_state is already a ContractPriceResolutionState dataclass.
-            # Keep API state in coordinator data; explicit user commands own persistent options.
-            if (
-                self.config_entry.options.get("resolution")
-                != resolution_state.activeOption
-            ):
-                _LOGGER.debug(
-                    "API resolution differs from configured option (api=%s, option=%s)",
-                    resolution_state.activeOption,
-                    self.config_entry.options.get("resolution"),
-                )
-
-            _LOGGER.debug(
-                "Good ContractPriceResolutionState: %s",
-                resolution_state,
-            )
-            return resolution_state
 
         except RateLimitException as err:
             _LOGGER.debug("Contract price resolution state rate limited: %s", err)
@@ -1581,6 +1574,36 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         except Exception as err:
             _LOGGER.exception("Error fetching ContractPriceResolutionState: %s", err)
             return None
+
+    def _accept_contract_price_resolution_state(
+        self,
+        connection_id: str,
+        request_identity: tuple[str | None, str | None],
+        resolution_state: ContractPriceResolutionState,
+    ) -> ContractPriceResolutionState | None:
+        """Update status only while its site, connection, and mutation still match."""
+        if (
+            request_identity[1] != connection_id
+            or self._price_request_identity() != request_identity
+        ):
+            return None
+
+        self._api_resolution_state = resolution_state
+        if self._resolution_mutation is None or (
+            self._resolution_mutation[0] != request_identity
+        ):
+            self._resolution_change_pending = False
+
+        # A status poll does not overwrite explicit configuration choices.
+        if self.config_entry.options.get("resolution") != resolution_state.activeOption:
+            _LOGGER.debug(
+                "API resolution differs from configured option (api=%s, option=%s)",
+                resolution_state.activeOption,
+                self.config_entry.options.get("resolution"),
+            )
+
+        _LOGGER.debug("Good ContractPriceResolutionState: %s", resolution_state)
+        return resolution_state
 
     def _handle_dynamic_fetch_error(self, method_name: str, err: Exception) -> None:
         """Handle errors during dynamic fetches, propagating network errors on initial refresh."""
@@ -1957,8 +1980,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self,
         cache: PricesTodayCache,
         prices_tomorrow: MarketPrices | None,
+        *,
+        prefer_today: bool = False,
+        fresh_tomorrow: MarketPrices | None = None,
     ) -> FrankEnergieData:
-        """Aggregate today's cache and tomorrow's prices into FrankEnergieData."""
+        """Combine price sources while preserving the newest overlapping value."""
         result: FrankEnergieData = {  # type: ignore[typeddict-unknown-key]
             DATA_TOKEN_EXPIRES_AT: _get_token_expires_at(self.api),
             DATA_REFRESH_TOKEN_EXPIRES_AT: _get_refresh_token_expires_at(self.api),
@@ -1994,14 +2020,33 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                     "Ignoring cached tomorrow prices for a different energy market"
                 )
             else:
-                result[DATA_ELECTRICITY] = self._merge_price_intervals(
-                    result[DATA_ELECTRICITY], prices_tomorrow.electricity
+                result[DATA_ELECTRICITY] = self._merge_price_sources(
+                    result[DATA_ELECTRICITY],
+                    prices_tomorrow.electricity,
+                    fresh_tomorrow.electricity if fresh_tomorrow else None,
+                    prefer_today,
                 )
-                result[DATA_GAS] = self._merge_price_intervals(
-                    result[DATA_GAS], prices_tomorrow.gas
+                result[DATA_GAS] = self._merge_price_sources(
+                    result[DATA_GAS],
+                    prices_tomorrow.gas,
+                    fresh_tomorrow.gas if fresh_tomorrow else None,
+                    prefer_today,
                 )
 
         return result
+
+    @classmethod
+    def _merge_price_sources(
+        cls,
+        today: PriceData | None,
+        tomorrow: PriceData | None,
+        fresh_tomorrow: PriceData | None,
+        prefer_today: bool,
+    ) -> PriceData | None:
+        """Let live tomorrow data supersede today and older tomorrow records."""
+        older, newer = (tomorrow, today) if prefer_today else (today, tomorrow)
+        combined = cls._merge_price_intervals(older, newer)
+        return cls._merge_price_intervals(combined, fresh_tomorrow)
 
     def _is_smart_charging_enabled(self, data_user) -> bool:
         """Check if smart charging is enabled for the user."""
@@ -3011,8 +3056,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         if not self._can_change_resolution():
             return
 
-        self._resolution_change_pending = True
         requested_connection_id = self._connection_id
+        requested_identity = self._price_request_identity()
+        mutation_owner = (requested_identity, object())
+        self._resolution_mutation = mutation_owner
+        self._resolution_change_pending = True
 
         async def _mutation() -> None:
             try:
@@ -3090,7 +3138,9 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                     )
 
             finally:
-                self._resolution_change_pending = False
+                if self._resolution_mutation is mutation_owner:
+                    self._resolution_mutation = None
+                    self._resolution_change_pending = False
 
         await self._mutation_queue.add(_mutation)
         await self.async_request_refresh()
@@ -3339,6 +3389,7 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         self._api_resolution_state = None
         self._static_contract_price_resolution_state = None
         self._resolution_change_pending = False
+        self._resolution_mutation = None
         if self.data is not None:
             self.data[DATA_CONTRACT_PRICE_RESOLUTION_STATE] = None
 
@@ -3372,12 +3423,24 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         return super()._price_request_identity()
 
     def _cache_matches_selected_site(self, cached_data: dict[str, Any]) -> bool:
-        """Accept only disk prices bound to the currently verified identity."""
+        """Accept disk prices bound to the selected site and energy market."""
         return (
             "site_reference" in cached_data
             and "connection_id" in cached_data
             and cached_data["site_reference"] == self.site_reference
             and cached_data["connection_id"] == self._connection_id
+            and all(
+                prices is None
+                or (
+                    isinstance(prices, dict)
+                    and prices.get("energy_country", "NL")
+                    == (self.country_code or "NL")
+                )
+                for prices in (
+                    cached_data.get("prices_today"),
+                    cached_data.get("prices_tomorrow"),
+                )
+            )
         )
 
     async def _refresh_resolution_state_after_change(self, connection_id: str) -> None:
@@ -3399,7 +3462,6 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         state = await self._fetch_contract_price_resolution_state(connection_id)
         # Account settings may change while the API request is in flight.
         if self._price_request_identity() != identity:
-            self._clear_resolution_state()
             return None
         if state is None:
             # A failed fetch says nothing about the connection: keep a state
@@ -3758,6 +3820,8 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             self._ensure_price_refresh_day(today)
             prices_today = self._carry_forward_previous_day(fetched, today)
             self._update_today_prices(prices_today)
+            if not self._price_fetch_used_cache:
+                self._fresh_today_prices = prices_today
             if not self._price_fetch_used_cache and self._prices_cover_date(
                 fetched, today, required_contracts=required_contracts
             ):
@@ -3793,18 +3857,34 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             raise UpdateFailed("Price refresh crossed local midnight") from None
 
     def _published_prices_active(self) -> bool:
-        """Validate the exact snapshot returned after midnight supersession."""
+        """Validate the published snapshot's active prices and resolution."""
         if self.data is None:
             return False
+        now_utc = dt_util.utcnow()
         snapshot = MarketPrices(
             electricity=self.data.get(DATA_ELECTRICITY),
             gas=self.data.get(DATA_GAS),
             energy_country=self.country_code or "NL",
         )
-        return self._cached_prices_active(snapshot, dt_util.utcnow())
+        if not self._cached_prices_active(snapshot, now_utc):
+            return False
+        if "ELECTRICITY" not in self._price_contracts():
+            return True
+        electricity = snapshot.electricity
+        if electricity is None:
+            return False
+        expected = timedelta(minutes=15 if self.resolution == "PT15M" else 60)
+        return all(
+            price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC)
+            == expected
+            for price in electricity.all
+            if price.contains_time(now_utc)
+        )
 
     async def _refresh_price_data(self) -> FrankEnergieData:
         """Refresh the current Amsterdam-local day's price data."""
+        self._fresh_today_prices = None
+        self._fresh_tomorrow_prices = None
         now_utc = datetime.now(ZoneInfo("UTC"))
         today = now_utc.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
         tomorrow = today + timedelta(days=1)
@@ -3911,7 +3991,20 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             data_contract_price_resolution_state=data_contract_price_resolution_state,
         )
 
-        aggregated = self._aggregate_data(cache, prices_tomorrow)
+        prefer_today = (
+            self._fresh_today_prices is prices_today and prices_today is not None
+        )
+        if self.last_fetch_today is not None and (
+            self.last_fetch_tomorrow is None
+            or self.last_fetch_today > self.last_fetch_tomorrow
+        ):
+            prefer_today = True
+        aggregated = self._aggregate_data(
+            cache,
+            prices_tomorrow,
+            prefer_today=prefer_today,
+            fresh_tomorrow=self._fresh_tomorrow_prices,
+        )
         result[DATA_ELECTRICITY] = aggregated.get(DATA_ELECTRICITY)
         result[DATA_GAS] = aggregated.get(DATA_GAS)
 

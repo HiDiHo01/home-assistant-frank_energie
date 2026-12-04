@@ -33,7 +33,7 @@ in memory and survive entry reloads within the running Home Assistant process.
 
 On upgrade, legacy price caches without explicit site and connection identity
 fields cannot establish ownership and are ignored. If the first live response
-lacks the previous-hour interval, that sensor remains temporarily unknown.
+lacks the previous-hour interval, that sensor remains temporarily unavailable.
 Explicit null identities in a compatible public cache remain valid.
 
 The price coordinator retains available Amsterdam-local previous-day intervals
@@ -44,9 +44,9 @@ and previous-quarter-hour sensors through midnight, including a compatible
 resolution transition. History older than yesterday is pruned when merging
 prices. If an interval is only partially superseded during a resolution
 change, do not manufacture smaller intervals from the older price; uncovered
-data remains unknown until valid intervals arrive. Missing historical data
-remains unknown; the coordinator does not fetch additional history solely
-for these sensors.
+previous-hour sensor data remains unavailable until valid intervals arrive.
+Missing historical data leaves these sensors unavailable; the coordinator
+does not fetch additional history solely for these sensors.
 
 ## Electricity Prices
 
