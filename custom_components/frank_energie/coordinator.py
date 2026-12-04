@@ -2012,28 +2012,43 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             if cache.prices_today.gas is not None:
                 result[DATA_GAS] = cache.prices_today.gas
 
-        if prices_tomorrow is not None:
-            if cache.prices_today is not None and not self._compatible_price_markets(
-                cache.prices_today, prices_tomorrow
-            ):
-                _LOGGER.warning(
-                    "Ignoring cached tomorrow prices for a different energy market"
-                )
-            else:
-                result[DATA_ELECTRICITY] = self._merge_price_sources(
-                    result[DATA_ELECTRICITY],
-                    prices_tomorrow.electricity,
-                    fresh_tomorrow.electricity if fresh_tomorrow else None,
-                    prefer_today,
-                )
-                result[DATA_GAS] = self._merge_price_sources(
-                    result[DATA_GAS],
-                    prices_tomorrow.gas,
-                    fresh_tomorrow.gas if fresh_tomorrow else None,
-                    prefer_today,
-                )
+        self._merge_aggregate_prices(
+            result, cache.prices_today, prices_tomorrow, fresh_tomorrow, prefer_today
+        )
 
         return result
+
+    def _merge_aggregate_prices(
+        self,
+        result: FrankEnergieData,
+        prices_today: MarketPrices | None,
+        prices_tomorrow: MarketPrices | None,
+        fresh_tomorrow: MarketPrices | None,
+        prefer_today: bool,
+    ) -> None:
+        """Merge only compatible markets into the aggregate price fields."""
+        if prices_tomorrow is None:
+            return
+        if prices_today is not None and not self._compatible_price_markets(
+            prices_today, prices_tomorrow
+        ):
+            _LOGGER.warning(
+                "Ignoring cached tomorrow prices for a different energy market"
+            )
+            return
+
+        result[DATA_ELECTRICITY] = self._merge_price_sources(
+            result[DATA_ELECTRICITY],
+            prices_tomorrow.electricity,
+            fresh_tomorrow.electricity if fresh_tomorrow else None,
+            prefer_today,
+        )
+        result[DATA_GAS] = self._merge_price_sources(
+            result[DATA_GAS],
+            prices_tomorrow.gas,
+            fresh_tomorrow.gas if fresh_tomorrow else None,
+            prefer_today,
+        )
 
     @classmethod
     def _merge_price_sources(
