@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from datetime import UTC, datetime, date, timedelta
 from homeassistant.core import HomeAssistant
 from python_frank_energie.models import (
@@ -176,6 +177,8 @@ async def test_coordinator_load_cache(mock_store, mock_config_entry):
     }
 
     cached_data = {
+        "site_reference": None,
+        "connection_id": None,
         "prices_today": {
             "electricity": [raw_price],
             "gas": [],
@@ -262,6 +265,7 @@ async def test_coordinator_load_cache(mock_store, mock_config_entry):
 async def test_disk_cache_matches_effective_resolution(
     mock_store: MagicMock,
     mock_config_entry: MagicMock,
+    freezer: FrozenDateTimeFactory,
     configured_resolution: str,
     api_resolution: str | None,
     cached_resolution_minutes: int,
@@ -272,6 +276,7 @@ async def test_disk_cache_matches_effective_resolution(
     mock_config_entry.data = {}
     mock_config_entry.options = {"resolution": configured_resolution}
     cached_start = datetime(2026, 6, 26, 7, tzinfo=UTC)
+    freezer.move_to(cached_start)
     cached_end = cached_start + timedelta(minutes=cached_resolution_minutes)
 
     raw_price = {
@@ -285,6 +290,8 @@ async def test_disk_cache_matches_effective_resolution(
     }
 
     cached_data = {
+        "site_reference": None,
+        "connection_id": None,
         "prices_today": {
             "electricity": [raw_price],
             "gas": [],

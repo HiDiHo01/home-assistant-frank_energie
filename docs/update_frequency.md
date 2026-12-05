@@ -29,6 +29,25 @@ provider quota or immediately retry a failed request. A zero delay permits the
 next explicit attempt and does not accelerate automatic polling. Cooldowns are
 in memory and survive entry reloads within the running Home Assistant process.
 
+## Previous-day price history
+
+On upgrade, legacy price caches without explicit site and connection identity
+fields cannot establish ownership and are ignored. If the first live response
+lacks the previous-hour interval, that sensor remains temporarily unavailable.
+Explicit null identities in a compatible public cache remain valid.
+
+The price coordinator retains available Amsterdam-local previous-day intervals
+when promoting tomorrow's prices and when refreshing today's prices. New
+compatible intervals replace overlapping cached intervals; retained historical
+intervals keep their original resolution. This preserves the previous-hour
+and previous-quarter-hour sensors through midnight, including a compatible
+resolution transition. History older than yesterday is pruned when merging
+prices. If an interval is only partially superseded during a resolution
+change, do not manufacture smaller intervals from the older price; uncovered
+previous-hour sensor data remains unavailable until valid intervals arrive.
+Missing historical data leaves these sensors unavailable; the coordinator
+does not fetch additional history solely for these sensors.
+
 ## Electricity Prices
 
 Electricity prices are retrieved from the Frank Energie API and updated automatically throughout the day.
