@@ -1983,6 +1983,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         *,
         prefer_today: bool = False,
         fresh_tomorrow: MarketPrices | None = None,
+        fresh_today: MarketPrices | None = None,
     ) -> FrankEnergieData:
         """Combine price sources while preserving the newest overlapping value."""
         result: FrankEnergieData = {  # type: ignore[typeddict-unknown-key]
@@ -2013,7 +2014,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 result[DATA_GAS] = cache.prices_today.gas
 
         self._merge_aggregate_prices(
-            result, cache.prices_today, prices_tomorrow, fresh_tomorrow, prefer_today
+            result,
+            cache.prices_today,
+            prices_tomorrow,
+            fresh_tomorrow,
+            prefer_today,
+            fresh_today,
         )
 
         return result
@@ -2025,6 +2031,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         prices_tomorrow: MarketPrices | None,
         fresh_tomorrow: MarketPrices | None,
         prefer_today: bool,
+        fresh_today: MarketPrices | None,
     ) -> None:
         """Merge only compatible markets into the aggregate price fields."""
         if prices_tomorrow is None:
@@ -2042,12 +2049,14 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             prices_tomorrow.electricity,
             fresh_tomorrow.electricity if fresh_tomorrow else None,
             prefer_today,
+            fresh_today.electricity if fresh_today else None,
         )
         result[DATA_GAS] = self._merge_price_sources(
             result[DATA_GAS],
             prices_tomorrow.gas,
             fresh_tomorrow.gas if fresh_tomorrow else None,
             prefer_today,
+            fresh_today.gas if fresh_today else None,
         )
 
     @classmethod
@@ -2057,10 +2066,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         tomorrow: PriceData | None,
         fresh_tomorrow: PriceData | None,
         prefer_today: bool,
+        fresh_today: PriceData | None,
     ) -> PriceData | None:
-        """Let live tomorrow data supersede today and older tomorrow records."""
+        """Merge cached sources first, then today and tomorrow live intervals."""
         older, newer = (tomorrow, today) if prefer_today else (today, tomorrow)
         combined = cls._merge_price_intervals(older, newer)
+        combined = cls._merge_price_intervals(combined, fresh_today)
         return cls._merge_price_intervals(combined, fresh_tomorrow)
 
     def _is_smart_charging_enabled(self, data_user) -> bool:
@@ -2167,6 +2178,23 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         if cached is None:
             return incoming
 
+        retained = FrankEnergieCoordinator._without_price_overlaps(cached, incoming)
+        if retained is None or not retained.all:
+            return incoming
+        merged = copy.copy(incoming)
+        merged.price_data = sorted(
+            [*retained.all, *incoming.all],
+            key=lambda price: price.date_from.astimezone(UTC),
+        )
+        return merged
+
+    @staticmethod
+    def _without_price_overlaps(
+        cached: PriceData | None, incoming: PriceData | None
+    ) -> PriceData | None:
+        """Keep only whole cached intervals that do not overlap incoming prices."""
+        if cached is None or incoming is None or not incoming.all:
+            return cached
         incoming_windows = [
             (price.date_from.astimezone(UTC), price.date_till.astimezone(UTC))
             for price in incoming.all
@@ -2180,14 +2208,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 for start, end in incoming_windows
             )
         ]
-        if not retained:
-            return incoming
-        merged = copy.copy(incoming)
-        merged.price_data = sorted(
-            [*retained, *incoming.all],
-            key=lambda price: price.date_from.astimezone(UTC),
-        )
-        return merged
+        if len(retained) == len(cached.all):
+            return cached
+        filtered = copy.copy(cached)
+        filtered.price_data = retained
+        return filtered
 
     @staticmethod
     def _merge_price_history(
@@ -3586,7 +3611,11 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
                 data_contract_price_resolution_state=self._static_contract_price_resolution_state,
             )
 
-            self.data = self._aggregate_data(cache, self.cached_prices_tomorrow)
+            self.data = self._aggregate_data(
+                cache,
+                self.cached_prices_tomorrow,
+                prefer_today=self._prefer_cached_today(),
+            )
             self.cached_prices = self.data
 
             if not self._is_cache_resolution_valid():
@@ -3754,6 +3783,41 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
         )
         self.update_interval = new_interval
 
+    def _prefer_cached_today(self) -> bool:
+        """Prefer today when its recorded fetch is newer than tomorrow's."""
+        return self.last_fetch_today is not None and (
+            self.last_fetch_tomorrow is None
+            or self.last_fetch_today > self.last_fetch_tomorrow
+        )
+
+    def _retained_today_history(
+        self, previous: MarketPrices, today: date
+    ) -> MarketPrices:
+        """Leave intervals superseded by the newer tomorrow cache in that cache."""
+        if self._price_fetch_used_cache or self._prefer_cached_today():
+            return previous
+        if self.last_fetch_tomorrow is not None and (
+            _amsterdam_date(self.last_fetch_tomorrow) != today
+        ):
+            return previous
+        tomorrow_prices = self._filter_tomorrow_prices(
+            self.cached_prices_tomorrow, today + timedelta(days=1)
+        )
+        if tomorrow_prices is None or not self._compatible_price_markets(
+            previous, tomorrow_prices
+        ):
+            return previous
+
+        # A successful today fetch advances the timestamp for the whole cache.
+        # Do not allow stale duplicates to gain priority on this or later polls.
+        return replace(
+            previous,
+            electricity=self._without_price_overlaps(
+                previous.electricity, tomorrow_prices.electricity
+            ),
+            gas=self._without_price_overlaps(previous.gas, tomorrow_prices.gas),
+        )
+
     def _carry_forward_previous_day(
         self, new_prices: MarketPrices | None, today: date
     ) -> MarketPrices | None:
@@ -3765,6 +3829,9 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             previous, new_prices
         ):
             previous = None
+
+        if previous is not None:
+            previous = self._retained_today_history(previous, today)
 
         merged_electricity = self._merge_price_history(
             previous.electricity if previous else None, new_prices.electricity, today
@@ -3835,8 +3902,12 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             self._ensure_price_refresh_day(today)
             prices_today = self._carry_forward_previous_day(fetched, today)
             self._update_today_prices(prices_today)
-            if not self._price_fetch_used_cache:
-                self._fresh_today_prices = prices_today
+            if fetched is not None and not self._price_fetch_used_cache:
+                self._fresh_today_prices = replace(
+                    fetched,
+                    electricity=self._price_data_after(fetched.electricity, today),
+                    gas=self._price_data_after(fetched.gas, today),
+                )
             if not self._price_fetch_used_cache and self._prices_cover_date(
                 fetched, today, required_contracts=required_contracts
             ):
@@ -4006,18 +4077,11 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             data_contract_price_resolution_state=data_contract_price_resolution_state,
         )
 
-        prefer_today = (
-            self._fresh_today_prices is prices_today and prices_today is not None
-        )
-        if self.last_fetch_today is not None and (
-            self.last_fetch_tomorrow is None
-            or self.last_fetch_today > self.last_fetch_tomorrow
-        ):
-            prefer_today = True
         aggregated = self._aggregate_data(
             cache,
             prices_tomorrow,
-            prefer_today=prefer_today,
+            prefer_today=self._prefer_cached_today(),
+            fresh_today=self._fresh_today_prices,
             fresh_tomorrow=self._fresh_tomorrow_prices,
         )
         result[DATA_ELECTRICITY] = aggregated.get(DATA_ELECTRICITY)
