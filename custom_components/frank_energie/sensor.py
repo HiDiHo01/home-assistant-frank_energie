@@ -993,6 +993,23 @@ STATIC_ENODE_SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
 )
 
 
+def _normalize_power_delivery_state(value: object) -> str | None:
+    """Return a supported Enode enum option or the appropriate unknown state."""
+    if not isinstance(value, str) or not value:
+        return None
+    state = value.lower().replace(":", "_")
+    return state if state in POWER_DELIVERY_STATES else STATE_UNKNOWN
+
+
+def _vehicle_power_delivery_state(data: dict) -> str | None:
+    """Read the status from a raw mapping or dictionary-compatible SDK model."""
+    charge_state = data.get("chargeState")
+    get_value = getattr(charge_state, "get", None)
+    if not callable(get_value):
+        return None
+    return _normalize_power_delivery_state(get_value("powerDeliveryState"))
+
+
 ENODE_CHARGER_SENSOR_TYPES: tuple[ChargerSensorDescription, ...] = (
     ChargerSensorDescription(
         key="charger_brand",
@@ -1029,10 +1046,8 @@ ENODE_CHARGER_SENSOR_TYPES: tuple[ChargerSensorDescription, ...] = (
         authenticated=True,
         device_class=SensorDeviceClass.ENUM,
         options=list(POWER_DELIVERY_STATES),
-        value_fn=lambda charger: (
-            charger.charge_state.power_delivery_state.lower().replace(":", "_")
-            if charger.charge_state and charger.charge_state.power_delivery_state
-            else None
+        value_fn=lambda charger: _normalize_power_delivery_state(
+            getattr(charger.charge_state, "power_delivery_state", None)
         ),
     ),
     ChargerSensorDescription(
@@ -1178,14 +1193,7 @@ ENODE_VEHICLE_SENSOR_TYPES: list[EnodeVehicleEntityDescription] = [
         device_class=SensorDeviceClass.ENUM,
         options=list(POWER_DELIVERY_STATES),
         service_name=SERVICE_NAME_ENODE_VEHICLES,
-        value_fn=lambda data: (
-            data.get("chargeState", {})
-            .get("powerDeliveryState")
-            .lower()
-            .replace(":", "_")
-            if isinstance(data.get("chargeState", {}).get("powerDeliveryState"), str)
-            else None
-        ),
+        value_fn=_vehicle_power_delivery_state,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     EnodeVehicleEntityDescription(
