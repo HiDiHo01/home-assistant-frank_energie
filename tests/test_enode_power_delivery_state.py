@@ -147,9 +147,7 @@ async def test_fault_state_on_home_assistant_platform(hass: HomeAssistant) -> No
     charger = SimpleNamespace(
         id="charger-test",
         information={"brand": "Test", "model": "Charger"},
-        charge_state=SimpleNamespace(
-            power_delivery_state="PLUGGED_IN:FAULT"
-        ),
+        charge_state=SimpleNamespace(power_delivery_state="PLUGGED_IN:FAULT"),
     )
     vehicle = {
         "id": "vehicle-test",
