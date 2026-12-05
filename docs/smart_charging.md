@@ -54,6 +54,19 @@ A genuine `True` API value means **on**, and `False` means **off**. A missing
 or malformed boolean is **unknown**, not off. If the hardware disappears from
 a successful inventory refresh, its binary entities become unavailable.
 
+### Power delivery state
+
+The charger and vehicle power delivery state sensors support the Enode
+`PLUGGED_IN:FAULT` value as `plugged_in_fault` (Plugged In: Fault).
+This is a provider-reported status, not a diagnosis of a particular hardware
+fault. The independent charging and plugged-in binary sensors continue to
+reflect their own API fields.
+
+The new status becomes available when the installed `python-frank-energie`
+release includes the corresponding enum support. Earlier library versions
+may still report it as unknown. Other unrecognized text statuses map to
+the existing unknown option rather than an invalid Home Assistant enum value.
+
 ### Entity migration for existing installations
 
 On the first authenticated setup after upgrading, the integration migrates

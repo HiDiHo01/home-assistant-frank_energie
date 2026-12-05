@@ -1053,6 +1053,7 @@
           "plugged_in_stopped": "Plugged In: Stopped",
           "plugged_in_initializing": "Plugged In: Initializing",
           "plugged_in_complete": "Plugged In: Complete",
+          "plugged_in_fault": "Plugged In: Fault",
           "unknown": "Unknown",
           "error": "Error"
         }

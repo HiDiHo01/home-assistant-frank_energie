@@ -230,6 +230,7 @@ POWER_DELIVERY_STATES: Final[tuple[str, ...]] = (
     "plugged_in_stopped",
     "plugged_in_initializing",
     "plugged_in_complete",
+    "plugged_in_fault",
     "unknown",
     "error",
 )

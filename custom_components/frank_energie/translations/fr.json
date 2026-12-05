@@ -1053,6 +1053,7 @@
           "plugged_in_stopped": "Branché : arrêté",
           "plugged_in_initializing": "Branché : initialisation",
           "plugged_in_complete": "Branché : terminé",
+          "plugged_in_fault": "Branché : défaut",
           "unknown": "Inconnu",
           "error": "Erreur"
         }
