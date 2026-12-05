@@ -24,7 +24,9 @@ from custom_components.frank_energie.const import (
     DOMAIN,
     POWER_DELIVERY_STATES,
 )
-from custom_components.frank_energie.device_inventory import inventory_device_identifiers
+from custom_components.frank_energie.device_inventory import (
+    inventory_device_identifiers,
+)
 from custom_components.frank_energie.sensor import (
     ENODE_CHARGER_SENSOR_TYPES,
     ENODE_VEHICLE_SENSOR_TYPES,
@@ -71,7 +73,9 @@ def test_power_delivery_options(status: object, expected: str | None) -> None:
 
 
 @pytest.mark.parametrize("status", tuple(PowerDeliveryState))
-def test_power_delivery_from_sdk_model(status: PowerDeliveryState) -> None:
+def test_power_delivery_from_sdk_model(
+    status: PowerDeliveryState, caplog: pytest.LogCaptureFixture
+) -> None:
     """Keep every installed SDK enum value valid through both sensor paths."""
     charge_state = ChargeState.from_dict(
         {
@@ -81,11 +85,14 @@ def test_power_delivery_from_sdk_model(status: PowerDeliveryState) -> None:
         }
     )
     expected = status.value.lower().replace(":", "_")
-    assert _CHARGER_DESCRIPTION.value_fn(SimpleNamespace(charge_state=charge_state)) == (
-        expected
-    )
+    charger = SimpleNamespace(charge_state=charge_state)
+    assert _CHARGER_DESCRIPTION.value_fn(charger) == expected
     assert _VEHICLE_DESCRIPTION.value_fn({"chargeState": charge_state}) == expected
     assert expected in POWER_DELIVERY_STATES
+    assert not any(
+        "Unknown PowerDeliveryState encountered" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 def test_missing_charge_state() -> None:
@@ -95,7 +102,12 @@ def test_missing_charge_state() -> None:
         _CHARGER_DESCRIPTION.value_fn(SimpleNamespace(charge_state=SimpleNamespace()))
         is None
     )
-    for vehicle in ({}, {"chargeState": None}, {"chargeState": {}}, {"chargeState": 42}):
+    for vehicle in (
+        {},
+        {"chargeState": None},
+        {"chargeState": {}},
+        {"chargeState": 42},
+    ):
         assert _VEHICLE_DESCRIPTION.value_fn(vehicle) is None
 
 
@@ -136,13 +148,13 @@ async def test_fault_state_on_home_assistant_platform(hass: HomeAssistant) -> No
         id="charger-test",
         information={"brand": "Test", "model": "Charger"},
         charge_state=SimpleNamespace(
-            power_delivery_state=PowerDeliveryState.PLUGGED_IN_CHARGING
+            power_delivery_state="PLUGGED_IN:FAULT"
         ),
     )
     vehicle = {
         "id": "vehicle-test",
         "information": {"brand": "Test", "model": "Vehicle"},
-        "chargeState": {"powerDeliveryState": PowerDeliveryState.PLUGGED_IN_CHARGING},
+        "chargeState": {"powerDeliveryState": "PLUGGED_IN:FAULT"},
     }
     coordinator = MagicMock()
     coordinator.config_entry = entry
@@ -161,6 +173,10 @@ async def test_fault_state_on_home_assistant_platform(hass: HomeAssistant) -> No
     await hass.async_block_till_done()
 
     registry = er.async_get(hass)
+    for sensor in (charger_sensor, vehicle_sensor):
+        initial_state = hass.states.get(sensor.entity_id)
+        assert initial_state is not None
+        assert initial_state.state == "plugged_in_fault"
     assert charger_sensor.unique_id == f"{DOMAIN}_charger-test_power_delivery_state"
     assert vehicle_sensor.unique_id == f"{DOMAIN}_vehicle-test_power_delivery_state"
     assert charger_sensor.device_info["identifiers"] == inventory_device_identifiers(
@@ -194,7 +210,8 @@ async def test_fault_state_on_home_assistant_platform(hass: HomeAssistant) -> No
 def test_power_delivery_state_translations_match_options() -> None:
     """Ensure every supported language translates precisely the enum options."""
     root = Path(__file__).parent.parent / "custom_components" / "frank_energie"
-    for path in (root / "strings.json", *sorted((root / "translations").glob("*.json"))):
+    paths = (root / "strings.json", *sorted((root / "translations").glob("*.json")))
+    for path in paths:
         states = json.loads(path.read_text(encoding="utf-8"))["entity"]["sensor"][
             "power_delivery_state"
         ]["state"]
