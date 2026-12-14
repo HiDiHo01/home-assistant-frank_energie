@@ -19,7 +19,7 @@ import pytest_socket
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/link-check.yml"
-ASSET_URL = "https://api.github.com/repos/lycheeverse/lychee/releases/assets/744397476"
+ASSET_URL = "https://api.github.com/repos/lycheeverse/lychee/releases/assets/409959156"
 AUTHORIZATION = "Bearer synthetic-test-token"
 PAYLOAD = b"synthetic release archive"
 
@@ -31,7 +31,7 @@ def _install_script() -> str:
     return next(
         step["run"]
         for step in steps
-        if step["name"] == "Install verified Lychee nightly release"
+        if step["name"] == "Install verified Lychee release"
     )
 
 

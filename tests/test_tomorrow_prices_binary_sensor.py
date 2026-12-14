@@ -257,7 +257,7 @@ async def test_platform_setup_uses_price_coordinator(
     assert public_entity.unique_id == "tomorrow-test_tomorrow_prices_available"
     assert public_entity.entity_registry_enabled_default is True
     assert public_entity.device_info is not None
-    assert public_entity.device_info["identifiers"] == {(DOMAIN, entry.entry_id)}
+    assert public_entity.device_info.identifiers == {(DOMAIN, entry.entry_id)}
     if not authenticated:
         assert {item.entity_description.key for item in entities} == {
             "electricity_price_lowest_today",
