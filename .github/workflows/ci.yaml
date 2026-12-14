@@ -286,6 +286,109 @@ jobs:
             echo "This job does not establish official Home Assistant Python 3.15 support."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Draft-only lock generation for #510. Replace this with a committed
+  # version-specific lock and permanent matrix entry before marking PR #531 ready.
+  resolve-ha-2026-12-candidate:
+    name: HA 2026.12.2 candidate lock and regression suite
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 531 && github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # @v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            raw.githubusercontent.com:443
+            github.com:443
+            install.python-poetry.org:443
+            nodejs.org:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            sonarcloud.io:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            releases.astral.sh:443
+            uploads.github.com:443
+            upload.pypi.org:443
+            test.pypi.org:443
+            codecov.io:443
+            uploader.codecov.io:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # @v6
+        with:
+          python-version: "3.14.10"
+      - name: Set up Node.js for workflow script regression tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # @v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install Poetry
+        run: python -m pip install --only-binary :all: "poetry==2.5.1"
+      - name: Generate and verify isolated candidate lock
+        id: candidate_lock
+        run: |
+          set -euo pipefail
+          candidate_dir="$RUNNER_TEMP/ha-2026.12.2"
+          mkdir -p "$candidate_dir"
+          cp pyproject.toml poetry.lock "$candidate_dir/"
+          cd "$candidate_dir"
+          poetry env use python
+          poetry add --group dev --lock "homeassistant==2026.12.2" "pytest-homeassistant==2026.12.2"
+          poetry check --lock
+      - name: Upload candidate dependency lock
+        if: ${{ !cancelled() && steps.candidate_lock.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ha-2026.12.2-candidate-lock
+          path: |
+            ${{ runner.temp }}/ha-2026.12.2/pyproject.toml
+            ${{ runner.temp }}/ha-2026.12.2/poetry.lock
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install and verify candidate dependencies
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ha-2026.12.2"
+          poetry sync --with dev --no-root --no-ansi -v
+          poetry run python -m pip check
+          poetry run python - <<'PY'
+          import sys
+          from importlib.metadata import version
+
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit("Expected Python 3.14.10")
+          for package in ("homeassistant", "pytest-homeassistant"):
+              installed = version(package)
+              if installed != "2026.12.2":
+                  raise SystemExit(f"{package}: expected 2026.12.2, got {installed}")
+              print(f"{package}: {installed}")
+          print("meteorjson:", version("meteorjson"))
+          PY
+      - name: Test with HA 2026.12.2
+        id: candidate_pytest
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/ha-2026.12.2/.venv/bin/python" -m pytest tests -ra --log-cli-level=WARNING --junitxml=pytest-ha-2026.12.2.xml
+      - name: Upload candidate pytest report
+        if: ${{ !cancelled() && steps.candidate_pytest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-ha-2026.12.2
+          path: pytest-ha-2026.12.2.xml
+          if-no-files-found: error
+          retention-days: 14
+
   export-git-bundle:
     name: Export offline Git bundle
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.export_git_bundle && github.event.repository.private == false }}
