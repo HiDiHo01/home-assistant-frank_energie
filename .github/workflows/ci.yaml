@@ -286,11 +286,8 @@ jobs:
             echo "This job does not establish official Home Assistant Python 3.15 support."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Draft-only lock generation for #510. Replace this with a committed
-  # version-specific lock and permanent matrix entry before marking PR #531 ready.
-  resolve-ha-2026-12-candidate:
-    name: HA 2026.12.2 candidate lock and regression suite
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 531 && github.event.pull_request.draft }}
+  ha-2026-12:
+    name: HA 2026.12.2 locked regression suite
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -336,31 +333,17 @@ jobs:
       - name: Install Poetry
         run: |
           python -m pip install --only-binary :all: "poetry==2.5.1"
-      - name: Generate and verify isolated candidate lock
-        id: candidate_lock
+      - name: Stage committed HA 2026.12.2 project and lock
         run: |
           set -euo pipefail
-          candidate_dir="$RUNNER_TEMP/ha-2026.12.2"
-          mkdir -p "$candidate_dir"
-          cp pyproject.toml poetry.lock "$candidate_dir/"
-          cd "$candidate_dir"
-          poetry env use python
-          poetry add --group dev --lock "homeassistant==2026.12.2" "pytest-homeassistant==2026.12.2"
-          poetry check --lock
-      - name: Upload candidate dependency lock
-        if: ${{ !cancelled() && steps.candidate_lock.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ha-2026.12.2-candidate-lock
-          path: |
-            ${{ runner.temp }}/ha-2026.12.2/pyproject.toml
-            ${{ runner.temp }}/ha-2026.12.2/poetry.lock
-          if-no-files-found: error
-          retention-days: 14
-      - name: Install and verify candidate dependencies
+          test_dir="$RUNNER_TEMP/ha-2026.12.2"
+          mkdir -p "$test_dir"
+          cp .github/ci/ha-2026.12.2/{pyproject.toml,poetry.lock} "$test_dir/"
+      - name: Install and verify locked HA 2026.12.2 dependencies
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/ha-2026.12.2"
+          poetry check --lock
           poetry sync --with dev --no-root --no-ansi -v
           poetry run python -m pip check
           poetry run python - <<'PY'
@@ -377,12 +360,12 @@ jobs:
           print("meteorjson:", version("meteorjson"))
           PY
       - name: Test with HA 2026.12.2
-        id: candidate_pytest
+        id: ha12_pytest
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/ha-2026.12.2/.venv/bin/python" -m pytest tests -ra --log-cli-level=WARNING --junitxml=pytest-ha-2026.12.2.xml
-      - name: Upload candidate pytest report
-        if: ${{ !cancelled() && steps.candidate_pytest.outcome != 'skipped' }}
+      - name: Upload HA 2026.12.2 pytest report
+        if: ${{ !cancelled() && steps.ha12_pytest.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pytest-ha-2026.12.2

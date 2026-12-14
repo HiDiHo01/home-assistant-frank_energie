@@ -32,6 +32,27 @@ The workflow uses Ubuntu 24.04 because GitHub publishes interpreter builds for b
 
 `poetry.lock` is authoritative for reproducibility. Update Home Assistant and the matching `pytest-homeassistant` version together, regenerate the lockfile with the pinned Poetry version, and rerun the required 3.14.10 job plus the experimental 3.15.2 job. Record the actual interpreter and dependency versions with the results. The existing three skipped teardown cases remain visible in pytest's summary.
 
+### Home Assistant 2026.12.2 test lock
+
+CI runs a second, blocking full pytest suite on Python 3.14.10 and Home Assistant 2026.12.2 on pull requests, pushes to `main`, and manual runs. The job consumes the committed [test project and lock](../.github/ci/ha-2026.12.2/) with Poetry 2.5.1; it never resolves dependencies in CI. The root lock and minimum Home Assistant 2026.11.0 remain unchanged.
+
+To reproduce the second suite from the repository root on Linux, outside any active virtual environment:
+
+```bash
+test_env=$(mktemp -d)
+cp .github/ci/ha-2026.12.2/{pyproject.toml,poetry.lock} "$test_env/"
+(
+  cd "$test_env"
+  export POETRY_VIRTUALENVS_IN_PROJECT=true
+  poetry check --lock
+  poetry sync --with dev --no-root
+  poetry run python -m pip check
+)
+"$test_env/.venv/bin/python" -m pytest tests -ra
+```
+
+When updating shared dependency declarations, synchronize both projects and regenerate the affected locks with the pinned Poetry version. Keep Core and `pytest-homeassistant` matched within each project. Review lock diffs and run both suites before merging.
+
 ## Documentation dependency lock
 
 On Linux x64 with Python 3.14 and uv **0.13.12**, regenerate the committed documentation lock when changing the input or approved resolved dependencies:

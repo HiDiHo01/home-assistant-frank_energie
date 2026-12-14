@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -242,34 +243,106 @@ def test_homeassistant_test_dependencies_match_the_official_plugin() -> None:
     assert "pytest-homeassistant-custom-component" not in locked_versions
 
 
-def test_ha_candidate_lock_keeps_minimum_environment_isolated() -> None:
-    """Resolve and test the draft candidate without changing the minimum lock."""
-    job_name = "resolve-ha-2026-12-candidate"
-    job = _read_workflow("ci.yaml")["jobs"][job_name]
+HA_LATEST_JOB = "ha-2026-12"
+HA_LATEST_PROJECT = Path(".github/ci/ha-2026.12.2")
+
+
+def _poetry_dependencies(project: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Read runtime and development dependency declarations from a Poetry project."""
+    poetry = tomllib.loads(project.read_text(encoding="utf-8"))["tool"]["poetry"]
+    return poetry["dependencies"], poetry["group"]["dev"]["dependencies"]
+
+
+def test_ha_latest_lock_is_permanent_and_keeps_runtime_dependencies() -> None:
+    """Keep both HA pins aligned without changing the integration's runtime pins."""
+    job = _read_workflow("ci.yaml")["jobs"][HA_LATEST_JOB]
     assert job["permissions"] == {"contents": "read"}
-    assert "github.event.pull_request.draft" in job["if"]
+    assert "if" not in job
     assert job.get("continue-on-error", False) is False
-    lock = _named_step(
-        "ci.yaml", job_name, "Generate and verify isolated candidate lock"
+    root_runtime, root_dev = _poetry_dependencies(ROOT / "pyproject.toml")
+    latest_runtime, latest_dev = _poetry_dependencies(
+        ROOT / HA_LATEST_PROJECT / "pyproject.toml"
     )
-    script = str(lock["run"])
-    assert 'cp pyproject.toml poetry.lock "$candidate_dir/"' in script
-    assert 'cd "$candidate_dir"' in script
-    assert "poetry check --lock" in script
-    assert "homeassistant==2026.12.2" in script
-    assert "pytest-homeassistant==2026.12.2" in script
-    install = _named_step(
-        "ci.yaml", job_name, "Install and verify candidate dependencies"
+    assert latest_runtime == root_runtime
+    assert latest_dev == {
+        **root_dev,
+        "homeassistant": "2026.12.2",
+        "pytest-homeassistant": "2026.12.2",
+    }
+    lock = tomllib.loads(
+        (ROOT / HA_LATEST_PROJECT / "poetry.lock").read_text(encoding="utf-8")
     )
-    assert "poetry sync --with dev --no-root" in str(install["run"])
-    assert "poetry run python -m pip check" in str(install["run"])
-    assert 'version("meteorjson")' in str(install["run"])
-    suite = _named_step("ci.yaml", job_name, "Test with HA 2026.12.2")
-    assert ".venv/bin/python" in str(suite["run"])
-    assert "-m pytest tests" in str(suite["run"])
-    artifact = _named_step("ci.yaml", job_name, "Upload candidate dependency lock")
-    assert artifact["with"]["name"] == "ha-2026.12.2-candidate-lock"
-    assert "poetry.lock" in str(artifact["with"]["path"])
+    versions = {package["name"]: package["version"] for package in lock["package"]}
+    assert versions["homeassistant"] == versions["pytest-homeassistant"] == "2026.12.2"
+    assert versions["python-frank-energie"] == root_runtime[
+        "python-frank-energie"
+    ].removeprefix("==")
+
+
+def _run_ha_latest_step(
+    name: str, root: Path, runner_temp: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the actual GitHub Actions Bash step without network or credentials."""
+    step = _named_step("ci.yaml", HA_LATEST_JOB, name)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step["run"])],
+        cwd=root,
+        env={"PATH": os.defpath, "RUNNER_TEMP": str(runner_temp)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "pytest_status", [0, 19, None], ids=["passes", "fails", "missing-python"]
+)
+def test_ha_latest_workflow_runs_staged_python_and_propagates_failure(
+    tmp_path: Path, pytest_status: int | None
+) -> None:
+    """Stage a separate project, execute the YAML step, and preserve its exit code."""
+    root = tmp_path / "source repo"
+    runner_temp = tmp_path / "runner temp"
+    latest_project = root / HA_LATEST_PROJECT
+    latest_project.mkdir(parents=True)
+    for name in ("pyproject.toml", "poetry.lock"):
+        (root / name).write_text("unchanged minimum", encoding="utf-8")
+        (latest_project / name).write_text("committed latest", encoding="utf-8")
+
+    staged = _run_ha_latest_step(
+        "Stage committed HA 2026.12.2 project and lock", root, runner_temp
+    )
+    assert staged.returncode == 0, staged.stderr
+    staged_project = runner_temp / "ha-2026.12.2"
+    for name in ("pyproject.toml", "poetry.lock"):
+        assert (staged_project / name).read_text(encoding="utf-8") == "committed latest"
+        assert (latest_project / name).read_text(encoding="utf-8") == "committed latest"
+        assert (root / name).read_text(encoding="utf-8") == "unchanged minimum"
+
+    interpreter = staged_project / ".venv/bin/python"
+    if pytest_status is not None:
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_text(
+            f'#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\nexit {pytest_status}\n',
+            encoding="utf-8",
+        )
+        interpreter.chmod(0o755)
+    result = _run_ha_latest_step("Test with HA 2026.12.2", root, runner_temp)
+    if pytest_status is None:
+        assert result.returncode == 127
+        assert str(interpreter) in result.stderr
+        return
+    assert result.returncode == pytest_status, result.stderr
+    assert result.stdout.splitlines() == [
+        str(root),
+        "-m",
+        "pytest",
+        "tests",
+        "-ra",
+        "--log-cli-level=WARNING",
+        "--junitxml=pytest-ha-2026.12.2.xml",
+    ]
 
 
 def test_flake8_parser_recognizes_diagnostics() -> None:

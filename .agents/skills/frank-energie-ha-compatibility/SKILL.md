@@ -41,6 +41,8 @@ Do not apply obsolete guidance, Core-only `dev` tooling, or general dependency-b
 
 Add focused tests that exercise the actual Home Assistant path and failure behavior. Choose relevant `tests/test_init.py`, `tests/test_config_flow.py`, `tests/test_coordinator.py`, and entity-platform tests as appropriate. For Home Assistant `2026.11.0` and newer, use the stable official `pytest-homeassistant` plugin matching the Core version; replace former `pytest_homeassistant_custom_component` imports with `pytest_homeassistant`, allow plugin autodiscovery, and avoid installing both plugins. Run the configured Python and Home Assistant CI matrix, lint/format, and HACS/hassfest checks where relevant. Report commands not executed.
 
+Use the root lock for the minimum Core version and the [separate committed test project](../../../docs/developer.md#home-assistant-2026122-test-lock) for HA 2026.12.2. CI consumes both locks without re-resolving them. For workflow path changes, execute the YAML step against a temporary project and assert the working directory, selected interpreter, and failure exit status; matching strings is not sufficient.
+
 ## Output
 
 For each relevant change, provide the official reference, version where it applies, affected file/call site, user-visible consequence, minimal correction, tests, and confidence level. Do not describe a compatibility check as a live Home Assistant test unless one actually ran.
