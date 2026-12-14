@@ -249,14 +249,18 @@ def test_ha_candidate_lock_keeps_minimum_environment_isolated() -> None:
     assert job["permissions"] == {"contents": "read"}
     assert "github.event.pull_request.draft" in job["if"]
     assert job.get("continue-on-error", False) is False
-    lock = _named_step("ci.yaml", job_name, "Generate and verify isolated candidate lock")
+    lock = _named_step(
+        "ci.yaml", job_name, "Generate and verify isolated candidate lock"
+    )
     script = str(lock["run"])
     assert 'cp pyproject.toml poetry.lock "$candidate_dir/"' in script
     assert 'cd "$candidate_dir"' in script
     assert "poetry check --lock" in script
     assert "homeassistant==2026.12.2" in script
     assert "pytest-homeassistant==2026.12.2" in script
-    install = _named_step("ci.yaml", job_name, "Install and verify candidate dependencies")
+    install = _named_step(
+        "ci.yaml", job_name, "Install and verify candidate dependencies"
+    )
     assert "poetry sync --with dev --no-root" in str(install["run"])
     assert "poetry run python -m pip check" in str(install["run"])
     assert 'version("meteorjson")' in str(install["run"])
@@ -266,6 +270,7 @@ def test_ha_candidate_lock_keeps_minimum_environment_isolated() -> None:
     artifact = _named_step("ci.yaml", job_name, "Upload candidate dependency lock")
     assert artifact["with"]["name"] == "ha-2026.12.2-candidate-lock"
     assert "poetry.lock" in str(artifact["with"]["path"])
+
 
 def test_flake8_parser_recognizes_diagnostics() -> None:
     """Parse structured Flake8 output rather than inspecting status alone."""
