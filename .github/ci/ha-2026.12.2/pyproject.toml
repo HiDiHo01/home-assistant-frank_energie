@@ -37,4 +37,3 @@ required_plugins = ["pytest-homeassistant"]
 # deliberately (and address whatever it newly flags) rather than letting CI
 # fail on unrelated PRs whenever ruff cuts a release.
 required-version = "0.15.18"
-
