@@ -50,8 +50,8 @@ def test_battery_threshold_number_properties(mock_coordinator, mock_config_entry
     assert entity.native_max_value == pytest.approx(0.40)
     assert entity.native_step == pytest.approx(0.05)
     assert entity.native_unit_of_measurement == "€/kWh"
-    assert entity.device_info["manufacturer"] == "Sessy"
-    assert entity.device_info["model"] == "Smart Battery"
+    assert entity.device_info.manufacturer == "Sessy"
+    assert entity.device_info.model == "Smart Battery"
 
 
 @pytest.mark.asyncio
@@ -197,8 +197,8 @@ def test_enode_charge_limit_number_properties(mock_coordinator):
     assert entity.native_max_value == 100
     assert entity.native_step == 5
     assert entity.native_unit_of_measurement == "%"
-    assert entity.device_info["manufacturer"] == "Tesla"
-    assert entity.device_info["model"] == "Model 3"
+    assert entity.device_info.manufacturer == "Tesla"
+    assert entity.device_info.model == "Model 3"
 
 
 @pytest.mark.asyncio

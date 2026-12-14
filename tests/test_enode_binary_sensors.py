@@ -107,7 +107,7 @@ def test_vehicle_binary_states_are_strict(
     assert sensor.is_on is expected
     assert sensor.unique_id == f"{DOMAIN}_vehicle-test_{key}"
     assert sensor.available is True
-    assert sensor.device_info["identifiers"]
+    assert sensor.device_info.identifiers
 
 
 @pytest.mark.parametrize("key", tuple(CHARGER_FIELD_PATHS))

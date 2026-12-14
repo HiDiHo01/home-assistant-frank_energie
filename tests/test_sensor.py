@@ -955,12 +955,12 @@ def test_enode_charger_sensor_properties_and_value(
     )
 
     assert sensor.unique_id == f"frank_energie_{charger_id}_charger_brand"
-    assert sensor.device_info["identifiers"] == inventory_device_identifiers(
+    assert sensor.device_info.identifiers == inventory_device_identifiers(
         mock_config_entry.entry_id, "charger", charger_id
     )
-    assert sensor.device_info["manufacturer"] == "Wallbox"
-    assert sensor.device_info["model"] == "Copper"
-    assert sensor.device_info["name"] == "Wallbox Copper"
+    assert sensor.device_info.manufacturer == "Wallbox"
+    assert sensor.device_info.model == "Copper"
+    assert sensor.device_info.name == "Wallbox Copper"
     assert sensor.native_value == "Wallbox"
 
     # Find and test the charge rate sensor
@@ -992,27 +992,21 @@ async def _parent_and_child_devices_after_add(
     await platform.async_add_entities([sensor])
 
     dev_reg = dr.async_get(hass)
-    if hasattr(dev_reg, "async_get_device_by_identifier"):
-        parent = dev_reg.async_get_device_by_identifier(
-            (DOMAIN, f"{entry.entry_id}_{service_name}"), config_entry_id=entry.entry_id
-        )
-        # The original provider ID remains a stable lookup key even after
-        # hardware category identification is added to the registry.
-        original_identifiers = {
-            identifier
-            for identifier in sensor.device_info["identifiers"]
-            if not identifier[1].startswith("hardware_v1:")
-        }
-        assert len(original_identifiers) == 1
-        child = dev_reg.async_get_device_by_identifier(
-            next(iter(original_identifiers)),
-            config_entry_id=entry.entry_id,
-        )
-    else:
-        parent = dev_reg.async_get_device(
-            identifiers={(DOMAIN, f"{entry.entry_id}_{service_name}")}
-        )
-        child = dev_reg.async_get_device(identifiers=sensor.device_info["identifiers"])
+    parent = dev_reg.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_{service_name}"), config_entry_id=entry.entry_id
+    )
+    # The original provider ID remains a stable lookup key even after
+    # hardware category identification is added to the registry.
+    original_identifiers = {
+        identifier
+        for identifier in sensor.device_info.identifiers
+        if not identifier[1].startswith("hardware_v1:")
+    }
+    assert len(original_identifiers) == 1
+    child = dev_reg.async_get_device_by_identifier(
+        next(iter(original_identifiers)),
+        config_entry_id=entry.entry_id,
+    )
     return parent, child
 
 
@@ -1036,7 +1030,6 @@ async def test_enode_charger_device_nests_under_parent(
     from custom_components.frank_energie.sensor import (
         ENODE_CHARGER_SENSOR_TYPES,
         EnodeChargerSensor,
-        _HAS_VIA_DEVICE_ID,
     )
 
     entry = MockConfigEntry(domain=DOMAIN, unique_id="test")
@@ -1052,10 +1045,7 @@ async def test_enode_charger_device_nests_under_parent(
         d for d in ENODE_CHARGER_SENSOR_TYPES if d.key == "charger_brand"
     )
     sensor = EnodeChargerSensor(coordinator, description, charger, via_device_id)
-    if _HAS_VIA_DEVICE_ID:
-        assert "via_device" not in sensor.device_info
-    else:
-        assert "via_device" in sensor.device_info
+    assert sensor.device_info.via_device_id == via_device_id
 
     parent, child = await _parent_and_child_devices_after_add(
         hass, entry, sensor, SERVICE_NAME_ENODE_CHARGERS
@@ -1077,7 +1067,6 @@ async def test_smart_battery_device_nests_under_parent(hass: HomeAssistant) -> N
     from custom_components.frank_energie.sensor import (
         STATIC_BATTERY_SENSOR_TYPES,
         FrankEnergieSmartBatterySensor,
-        _HAS_VIA_DEVICE_ID,
     )
 
     entry = MockConfigEntry(domain=DOMAIN, unique_id="test")
@@ -1096,10 +1085,7 @@ async def test_smart_battery_device_nests_under_parent(hass: HomeAssistant) -> N
         "Sessy",
         via_device_id,
     )
-    if _HAS_VIA_DEVICE_ID:
-        assert "via_device" not in sensor.device_info
-    else:
-        assert "via_device" in sensor.device_info
+    assert sensor.device_info.via_device_id == via_device_id
 
     parent, child = await _parent_and_child_devices_after_add(
         hass, entry, sensor, SERVICE_NAME_BATTERIES
@@ -1401,10 +1387,10 @@ def test_enode_vehicle_battery_capacity_from_parsed_model(
     assert charge_limit_sensor.native_value == 100
     assert charge_limit_sensor.available is True
     assert charge_limit_sensor.unique_id == "frank_energie_veh_123_charge_limit"
-    assert sensor.device_info["identifiers"] == inventory_device_identifiers(
+    assert sensor.device_info.identifiers == inventory_device_identifiers(
         "test_entry_id", "vehicle", "veh_123"
     )
-    assert sensor.device_info["name"] == "Tesla Model 3"
+    assert sensor.device_info.name == "Tesla Model 3"
 
 
 @pytest.mark.parametrize(
@@ -3388,7 +3374,7 @@ async def test_battery_sensor_discovery_skips_only_ambiguous_ids(
     discover = coordinator.async_add_listener.call_args.args[0]
     assert added
     assert all(
-        (const.DOMAIN, "battery_2") in entity.device_info["identifiers"]
+        (const.DOMAIN, "battery_2") in entity.device_info.identifiers
         for entity in added
     )
     count = len(added)
