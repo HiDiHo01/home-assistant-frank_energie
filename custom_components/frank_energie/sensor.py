@@ -7,7 +7,6 @@ Sensor platform for Frank Energie integration."""
 
 import asyncio
 from collections import Counter
-import inspect
 import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -39,7 +38,6 @@ from homeassistant.const import (
     UnitOfVolume,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -172,12 +170,6 @@ _INSIGHT_DEFAULT_OBJECT_IDS: Final[dict[str, str]] = {
     "gains_feed_in_yesterday": "frank_energie_inzicht_opbrengst_elektriciteit",
     "delivered_feed_in_yesterday": "frank_energie_inzicht_teruggeleverde_elektriciteit",
 }
-
-_HAS_VIA_DEVICE_ID: Final[bool] = (
-    "via_device_id"
-    in inspect.signature(dr.DeviceRegistry.async_get_or_create).parameters
-)
-
 
 def _parse_site_date(date_str: str | None) -> str | None:
     """Parse a delivery-site date string into FORMAT_DATE, or return None.
@@ -4233,17 +4225,7 @@ class EnodeChargerSensor(CoordinatorEntity, SensorEntity):
             name=charger_name,
         )
         if via_device_id:
-            if _HAS_VIA_DEVICE_ID:
-                self._attr_device_info["via_device_id"] = via_device_id
-            else:
-                config_entry = getattr(coordinator, "config_entry", None)
-                entry_id = getattr(config_entry, "entry_id", None)
-                if not isinstance(entry_id, str):
-                    entry_id = "mock_entry_id"
-                self._attr_device_info["via_device"] = (
-                    DOMAIN,
-                    f"{entry_id}_{SERVICE_NAME_ENODE_CHARGERS}",
-                )
+            self._attr_device_info.via_device_id = via_device_id
 
     def _get_charger(self) -> Any | None:
         """Look up the current charger object from coordinator data by ID."""
@@ -4558,13 +4540,7 @@ class FrankEnergieSmartBatterySensor(FrankEnergieSensor):
             model="SmartBattery",
         )
         if self._via_device_id:
-            if _HAS_VIA_DEVICE_ID:
-                info["via_device_id"] = self._via_device_id
-            elif isinstance(getattr(self._entry, "entry_id", None), str):
-                info["via_device"] = (
-                    DOMAIN,
-                    f"{self._entry.entry_id}_{SERVICE_NAME_BATTERIES}",
-                )
+            info.via_device_id = self._via_device_id
         return info
 
 
