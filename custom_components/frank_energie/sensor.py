@@ -171,6 +171,7 @@ _INSIGHT_DEFAULT_OBJECT_IDS: Final[dict[str, str]] = {
     "delivered_feed_in_yesterday": "frank_energie_inzicht_teruggeleverde_elektriciteit",
 }
 
+
 def _parse_site_date(date_str: str | None) -> str | None:
     """Parse a delivery-site date string into FORMAT_DATE, or return None.
 
