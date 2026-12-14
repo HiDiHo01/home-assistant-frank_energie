@@ -334,7 +334,8 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - name: Install Poetry
-        run: python -m pip install --only-binary :all: "poetry==2.5.1"
+        run: |
+          python -m pip install --only-binary :all: "poetry==2.5.1"
       - name: Generate and verify isolated candidate lock
         id: candidate_lock
         run: |
