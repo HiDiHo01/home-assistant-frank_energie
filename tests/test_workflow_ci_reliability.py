@@ -453,7 +453,7 @@ def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> No
     gh.chmod(0o755)
     poetry = tools_dir / "poetry"
     poetry.write_text(
-        '#!/bin/bash\n'
+        "#!/bin/bash\n"
         'test -z "${GH_TOKEN+x}" || exit 91\n'
         'printf "%s\\n" "$PWD|$*" >> "$POETRY_LOG"\n',
         encoding="utf-8",
