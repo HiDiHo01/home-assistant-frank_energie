@@ -4032,6 +4032,9 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             prices_today, prices_tomorrow, data_contract_price_resolution_state
         )
         self._ensure_price_request_identity(identity)
+        prices_today, prices_tomorrow = self._persist_live_price_precedence(
+            prices_today, prices_tomorrow, result, tomorrow
+        )
         self.cached_prices = result
         self._maybe_fire_lowest_price_event(prices_today, today, now_utc)
         self._maybe_fire_lowest_4p_event(prices_today, today, now_utc)
@@ -4100,6 +4103,82 @@ class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
             )
 
         return result
+
+    @classmethod
+    def _source_price_winners(
+        cls, source: PriceData | None, published: PriceData | None
+    ) -> PriceData | None:
+        """Keep whole published winners overlapping the original source."""
+        if source is None or published is None or not source.all:
+            return source
+
+        source_ids = {id(price) for price in source.all}
+        published_ids = {id(price) for price in published.all}
+        if len(source_ids) == len(source.all) and source_ids <= published_ids:
+            return source
+
+        non_overlapping = cls._without_price_overlaps(published, source)
+        unrelated_ids = (
+            {id(price) for price in non_overlapping.all}
+            if non_overlapping is not None
+            else set()
+        )
+        reconciled = copy.copy(source)
+        reconciled.price_data = [
+            price for price in published.all if id(price) not in unrelated_ids
+        ]
+        durations = [
+            int(
+                (
+                    price.date_till.astimezone(UTC) - price.date_from.astimezone(UTC)
+                ).total_seconds()
+                // 60
+            )
+            for price in reconciled.price_data
+        ]
+        positive_durations = [duration for duration in durations if duration > 0]
+        if positive_durations and source.resolution_minutes not in positive_durations:
+            reconciled.resolution_minutes = min(positive_durations)
+        return reconciled
+
+    @classmethod
+    def _reconcile_price_source(
+        cls, source: MarketPrices, published: FrankEnergieData
+    ) -> MarketPrices:
+        """Replace source overlaps with winners, without adding unrelated intervals."""
+        electricity = cls._source_price_winners(
+            source.electricity, published[DATA_ELECTRICITY]
+        )
+        gas = cls._source_price_winners(source.gas, published[DATA_GAS])
+        if electricity is source.electricity and gas is source.gas:
+            return source
+        return replace(source, electricity=electricity, gas=gas)
+
+    def _persist_live_price_precedence(
+        self,
+        prices_today: MarketPrices | None,
+        prices_tomorrow: MarketPrices | None,
+        published: FrankEnergieData,
+        tomorrow: date,
+    ) -> tuple[MarketPrices | None, MarketPrices | None]:
+        """Retain the published interval winners in both compatible source caches."""
+        if (
+            (self._fresh_today_prices is None and self._fresh_tomorrow_prices is None)
+            or prices_today is None
+            or prices_tomorrow is None
+            or not self._compatible_price_markets(prices_today, prices_tomorrow)
+        ):
+            return prices_today, prices_tomorrow
+
+        resolved_today = self._reconcile_price_source(prices_today, published)
+        resolved_tomorrow = self._reconcile_price_source(prices_tomorrow, published)
+        if resolved_today is not prices_today:
+            self._update_today_prices(resolved_today)
+        if resolved_tomorrow is not prices_tomorrow:
+            self.cached_prices_tomorrow = resolved_tomorrow
+            if not self._tomorrow_prices_complete(resolved_tomorrow, tomorrow):
+                self.last_fetch_tomorrow = None
+        return resolved_today, resolved_tomorrow
 
     async def _save_price_result(
         self,
