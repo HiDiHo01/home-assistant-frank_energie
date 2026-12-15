@@ -31,6 +31,14 @@ This skill is a task workflow, not a replacement for repository policy.
 
 For external download changes, follow the [CI transport security policy](../../../AGENTS.md#external-ci-download-transport-security) and run `tests/test_workflow_link_security.py` with curl, OpenSSL and Bash available. Keep loopback fixtures separate from live credentials; validate the real Link Check job and scanner finding on the final candidate.
 
+For Lychee, pin a stable release asset ID and its published SHA-256 rather than
+an asset from the rotating nightly release. Verify both values against the
+upstream release and asset APIs before changing the workflow and the two
+workflow regression tests. A nightly asset may be deleted when a new build is
+published, causing an HTTP 404 before any documentation links are checked.
+Keep HTTPS-only transport, credential isolation and hash-before-extraction
+checks intact.
+
 ## Network-limited development
 
 When local Git or dependency downloads fail, use the existing **Flake8 and
