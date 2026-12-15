@@ -194,7 +194,9 @@ new head: previous-commit successes are historical, not new-head evidence.
 
 ## Merge-readiness decision
 
-Mark **ready** only if current-head checks, required reviews, unresolved substantive feedback, merge conflicts, and relevant behavioral correctness are verified. Mark **blocked** with the exact reasons; use **unverified** where data or checks cannot be obtained. Do not merge without explicit authorization.
+Verify the latest published stable Home Assistant Core release and require full-suite results for that version and its matching test plugin on the current head, in accordance with the [mandatory validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). An older locked suite, a source comparison, or a client-only smoke test cannot establish latest-release compatibility.
+
+Mark **ready** only if current-head checks, latest-stable Home Assistant validation, required reviews, unresolved substantive feedback, merge conflicts, and relevant behavioral correctness are verified. Mark **blocked** with the exact reasons; use **unverified** where data or checks cannot be obtained. Do not merge without explicit authorization.
 
 ## Report
 
