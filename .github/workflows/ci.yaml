@@ -4,6 +4,8 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  schedule:
+    - cron: '23 4 * * *'
   workflow_dispatch:
     inputs:
       export_git_bundle:
@@ -26,10 +28,13 @@ env:
 
 jobs:
   run:
+    needs: latest-home-assistant
+    # Retain the locked suite even if latest-release validation fails.
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
     name: ${{ matrix.experimental && 'Python 3.15.2 upstream client smoke (experimental)' || 'Run flake8/pytest (Python 3.14.10)' }}
-    # Only the officially supported Python 3.14 job is mandatory.
+    # The locked Python 3.14 job and latest-release job are mandatory.
     # GitHub reports failures in the Python 3.15 compatibility job without
     # blocking the stable Home Assistant test gate.
     continue-on-error: ${{ matrix.experimental }}
@@ -285,6 +290,156 @@ jobs:
             echo "The wheel availability audit above lists blockers for the full Home Assistant environment."
             echo "This job does not establish official Home Assistant Python 3.15 support."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require latest-release validation
+        if: ${{ !cancelled() && !matrix.experimental && needs.latest-home-assistant.result != 'success' }}
+        run: |
+          echo '::error::Latest stable Home Assistant validation did not pass.'
+          exit 1
+
+  latest-home-assistant:
+    name: Latest stable Home Assistant
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # @v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            raw.githubusercontent.com:443
+            github.com:443
+            nodejs.org:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # @v6
+        with:
+          python-version: '3.14.10'
+      - name: Set up Node.js for workflow script regression tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # @v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Resolve latest stable Core release
+        id: release
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(gh api --method GET repos/home-assistant/core/releases/latest | \
+            python .github/helpers/latest_homeassistant.py)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'Latest stable Home Assistant: %s\n' "$version"
+
+      - name: Install Poetry
+        run: python -m pip install --only-binary :all: 'poetry==2.5.1'
+
+      - name: Resolve isolated latest-release lock
+        id: resolve
+        timeout-minutes: 10
+        env:
+          HA_VERSION: ${{ steps.release.outputs.version }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          project="$RUNNER_TEMP/latest-ha"
+          mkdir "$project"
+          cp pyproject.toml poetry.lock "$project/"
+          printf '%s\n' "$CANDIDATE_SHA" > "$project/candidate-sha.txt"
+          printf '%s\n' "$HA_VERSION" > "$project/home-assistant-version.txt"
+          (
+            cd "$project"
+            poetry env use python
+            poetry add --group dev --lock \
+              "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"
+            poetry check --lock
+          )
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
+
+      - name: Install isolated latest-release dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/latest-ha"
+          poetry sync --with dev --no-root --no-ansi -v
+          poetry run python -m pip check
+
+      - name: Verify latest-release environment
+        env:
+          HA_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/latest-ha/.venv/bin/python" - "$HA_VERSION" <<'PY' | tee "$RUNNER_TEMP/latest-ha/environment.txt"
+          """Verify installed Core, test plugin, SDK, and supported interpreter."""
+          import sys
+          from importlib import import_module
+          from importlib.metadata import version
+
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit('Home Assistant CI requires Python 3.14.10.')
+          expected = sys.argv[1]
+          for package in ('homeassistant', 'pytest-homeassistant'):
+              if version(package) != expected:
+                  raise SystemExit(f'{package} must be {expected}, got {version(package)}.')
+          import_module('homeassistant.core')
+          import_module('pytest_homeassistant')
+          print(f'Python: {sys.version.split()[0]}')
+          for package in ('homeassistant', 'pytest-homeassistant', 'pytest', 'python-frank-energie'):
+              print(f'{package}: {version(package)}')
+          PY
+
+      - name: Test latest stable Home Assistant
+        id: pytest
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/latest-ha/.venv/bin/python" -m pytest tests -ra \
+            -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml="$RUNNER_TEMP/latest-ha/pytest-results.xml"
+
+      - name: Verify release is still current
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HA_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api --method GET repos/home-assistant/core/releases/latest | \
+            python .github/helpers/latest_homeassistant.py --expected "$HA_VERSION"
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
+
+      - name: Upload latest-release validation evidence
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: latest-home-assistant-${{ steps.release.outputs.version }}
+          path: |
+            ${{ runner.temp }}/latest-ha/pyproject.toml
+            ${{ runner.temp }}/latest-ha/poetry.lock
+            ${{ runner.temp }}/latest-ha/candidate-sha.txt
+            ${{ runner.temp }}/latest-ha/home-assistant-version.txt
+            ${{ runner.temp }}/latest-ha/environment.txt
+            ${{ runner.temp }}/latest-ha/pytest-results.xml
+          if-no-files-found: error
+          retention-days: 14
 
   export-git-bundle:
     name: Export offline Git bundle
