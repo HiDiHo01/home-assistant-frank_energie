@@ -29,6 +29,8 @@ unavailable instructions rather than inventing exceptions.
 
 ## Test design
 
+- Apply the mandatory no-deprecated-APIs rule in the parent [AGENTS.md](../AGENTS.md) to assertions, fixtures, mocks and registry setup as well as production code. Replace deprecated calls without weakening assertions. Inspect both Home Assistant suites for repository-attributable deprecation reports; unresolved findings block completion and merge readiness.
+
 - Name tests after observable behavior. Give new and modified functions,
   including fixtures and helpers, descriptive docstrings and precise type
   hints. Use two blank lines between module-level definitions, built-in

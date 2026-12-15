@@ -17,7 +17,7 @@ Do not apply obsolete guidance, Core-only `dev` tooling, or general dependency-b
 2. Search the integration's real call sites for affected APIs, imports, config flows, entry runtime data, platform forwarding, coordinator calls, event listeners, entity properties, and serialization.
 3. Trace the data and lifecycle impact: initial setup, auth failure, reauth, reconfigure, migration, unload/reload, background task cancellation, entity/device registry stability, and contract/site isolation.
 4. Identify any provider library compatibility changes separately; do not fix a library defect by introducing unverified duplicate parsing inside the integration.
-5. Categorize each finding: `confirmed break`, `due deprecation`, `future risk`, `unaffected`, or `unverified`. Do not remove code solely because a deprecation was mentioned; confirm it is applicable to the supported release.
+5. Categorize each finding: `confirmed break`, `deprecation`, `future risk`, `unaffected`, or `unverified`. Verify applicability, then migrate every confirmed repository-owned deprecated API, regardless of its removal deadline, under the mandatory no-deprecated-APIs rule in [AGENTS.md](../../../AGENTS.md). If a supported replacement cannot satisfy the supported versions, report a compatibility blocker instead of retaining a deprecated fallback.
 6. For approved changes, preserve existing config entries and unique IDs or provide explicit migrations and tests. Prefer current supported APIs and the smallest complete fix.
 
 ## Device registry and setup tests
@@ -57,6 +57,8 @@ Do not apply obsolete guidance, Core-only `dev` tooling, or general dependency-b
 - Inspect HACS and Hassfest individually on the candidate commit. HACS rejects unknown category values, and a failure can leave the following Hassfest step skipped. [Custom integration category checks](https://contributors.home-assistant.io/blog/2026/10/20/integration-categories/) · [Repository validation workflow](../../../.github/workflows/validate.yml)
 
 ## Verify
+
+Inspect the locked and latest-stable suite warning summaries and Home Assistant logs for deprecation reports. Require zero repository-attributable findings; record external dependency warnings separately with upstream remediation. Never suppress diagnostics to pass validation.
 
 Add focused tests that exercise the actual Home Assistant path and failure behavior. Choose relevant `tests/test_init.py`, `tests/test_config_flow.py`, `tests/test_coordinator.py`, and entity-platform tests as appropriate. For Home Assistant `2026.11.0` and newer, use the stable official `pytest-homeassistant` plugin matching the Core version; replace former `pytest_homeassistant_custom_component` imports with `pytest_homeassistant`, allow plugin autodiscovery, and avoid installing both plugins. Run the configured Python and Home Assistant CI matrix, lint/format, and HACS/hassfest checks where relevant. Report commands not executed.
 

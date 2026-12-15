@@ -154,6 +154,8 @@ The fixes and regressions in [PR #454](https://github.com/HiDiHo01/home-assistan
 
 ## Validation commands
 
+Apply the mandatory no-deprecated-APIs rule in [AGENTS.md](../../../AGENTS.md) to all changed code and tests. Migrate confirmed deprecated calls, including compatibility fallbacks, and preserve regression coverage. Inspect both suites' warning summaries and logs; unresolved repository-owned deprecations block completion and merge readiness. Track third-party deprecations separately without suppressing them.
+
 Apply the [mandatory latest-stable Home Assistant validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). Verify the newest stable Core release, run the full suite with its matching test plugin on the final candidate, and retain the existing locked checks. Use the existing `Latest stable Home Assistant` CI job and inspect its generated lock, version evidence, warning summary and JUnit report. Check that the existing locked job still executes and propagates any latest-release failure. Do not declare merge readiness if this validation is unavailable.
 
 Run the checks relevant to the change from the repository root, using the repository's configured environments and versions. Do not present a missing tool or unexecuted check as passing.
