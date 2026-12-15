@@ -391,7 +391,7 @@ async def test_setup_routes_price_entity_to_its_own_coordinator(
     assert len(price_entities) == 1
     assert price_entities[0].coordinator is price
     assert price_entities[0].unique_id == f"site-one_{SENSOR_KEY}"
-    assert price_entities[0].device_info["identifiers"] == {(DOMAIN, entry.entry_id)}
+    assert price_entities[0].device_info.identifiers == {(DOMAIN, entry.entry_id)}
     if not authenticated:
         assert {entity.entity_description.key for entity in entities} == {
             SENSOR_KEY,

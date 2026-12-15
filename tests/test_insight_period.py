@@ -262,7 +262,7 @@ async def test_text_entity_is_on_existing_insight_service_device(
         assert selector.native_value == "2026-11-17"
     assert selector.unique_id == f"{entry.entry_id}_insight_period"
     assert selector.device_info is not None
-    assert (DOMAIN, f"{entry.entry_id}_Usage") in selector.device_info["identifiers"]
+    assert (DOMAIN, f"{entry.entry_id}_Usage") in selector.device_info.identifiers
 
     coordinator.async_set_insight_period = AsyncMock()
     with patch.object(selector, "async_write_ha_state"):

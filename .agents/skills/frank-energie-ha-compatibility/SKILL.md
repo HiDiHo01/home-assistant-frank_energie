@@ -28,6 +28,29 @@ Do not apply obsolete guidance, Core-only `dev` tooling, or general dependency-b
 - Use `DeviceInfo(entry_type=None)` for physical equipment and `DeviceEntryType.SERVICE` for service aggregates. When moving existing equipment sensors to a physical device, retain their unique IDs so Home Assistant reattaches their existing registry entries during platform setup. Seed the previous service and entity registrations in a regression test. [Home Assistant device registry](https://developers.home-assistant.io/docs/device_registry_index/)
 - Register the service with `register_service_device` and pass its **Home Assistant `DeviceEntry.id`** as `via_device_id` for equipment in the same config entry. Keep the provider's `id`/`_id` only for stable, entry/site-scoped device identifiers; it is not a registry ID. Home Assistant Core 2026.11.0 accepts `via_device_id` in `DeviceInfo` and `DeviceRegistry.async_get_or_create`; verify reviewer claims against the actual Core version rather than switching to legacy `via_device`. Update matching registry entries in place and skip unchanged hardware only when the existing link is correct. Test a missing link on an existing device, reload, discovery, and two entries with the same provider device ID. With `always_update=False`, unchanged snapshots suppress ordinary coordinator listeners; use a separate callback after successful inventory reads and unregister it on config-entry unload. Test recovery after clearing the registry link while keeping all provider responses, including summaries, unchanged. [Smart Heating registry tests](../../../tests/test_smart_hvac.py)
 
+### DeviceInfo dataclass migration (PR #516)
+
+- Home Assistant 2026.11.0 and 2026.12.2 both expose native `DeviceInfo`
+  dataclasses. Core 2026.12.2 reports deprecated mapping access, with
+  removal scheduled for 2027.12. Use attributes for reads and assignments,
+  return native `DeviceInfo` objects, and use `as_dict()` for registry keyword
+  expansion and comparisons of explicitly set fields. Do not use
+  `dataclasses.asdict()`, which also includes undefined fields.
+- Keep the existing minimum Core 2026.11.0 and use `via_device_id` directly;
+  remove unreachable legacy `via_device` fallback branches. Preserve all
+  registry identifiers, names, unique IDs and existing parent links.
+- Check unset fields through membership in `as_dict()` across both versions;
+  the old `UNDEFINED` alias is deprecated on 2026.12.2, whereas the new
+  `Undefined` sentinel is unavailable on 2026.11.0. Preserve the difference
+  between an unset field and an explicit `None`.
+- Audit production code and test fixtures/assertions, including registry
+  creation via keyword expansion. Preserve assertion semantics and validate
+  actual registry behavior using both the locked and latest stable Core
+  suites. Do not suppress Home Assistant's deprecation reports.
+- The API migration does not implement the separate battery naming and
+  identity specification; do not silently change existing device identities
+  or metadata during this mechanical migration.
+
 ## Manifest category validation
 
 - Match the integration's purpose to an exact documented `categories` key. Frank Energie uses `energy.energy_prices` for its dynamic tariffs. [Home Assistant integration categories](https://contributors.home-assistant.io/core/integrations/categories/)
