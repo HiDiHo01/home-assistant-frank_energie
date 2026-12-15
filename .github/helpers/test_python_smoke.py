@@ -1,28 +1,46 @@
-"""Independent Python 3.15 smoke tests without unsupported Home Assistant imports."""
+"""Offline experimental Python smoke tests without Home Assistant imports."""
 
 import json
+import os
 import sys
 import unittest
 from importlib.metadata import distribution, version
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
-from python_frank_energie import (
-    ContractPriceResolutionState,
-    FrankEnergie,
-    PriceData,
-)
-
 _ROOT = Path(__file__).resolve().parents[2]
 _INTEGRATION_DIR = _ROOT / "custom_components" / "frank_energie"
 
 
-class Python315SmokeTests(unittest.TestCase):
-    """Verify the upstream client and integration syntax on Python 3.15."""
+class PythonSyntaxSmokeTests(unittest.TestCase):
+    """Check the selected interpreter and syntax without third-party packages."""
 
-    def test_interpreter_and_client_release(self) -> None:
-        """Use the exact experimental interpreter and declared client release."""
-        self.assertEqual(sys.version_info[:3], (3, 15, 2))
+    def test_interpreter(self) -> None:
+        """Require the exact matrix interpreter, including prerelease serial."""
+        info = sys.version_info
+        actual = f"{info.major}.{info.minor}.{info.micro}"
+        if info.releaselevel != "final":
+            actual += f"-{info.releaselevel}.{info.serial}"
+        expected = os.environ.get("EXPECTED_PYTHON_VERSION")
+        self.assertIsNotNone(expected, "EXPECTED_PYTHON_VERSION must be set.")
+        self.assertEqual(actual, expected)
+        print(f"Python: {actual}")
+
+    def test_integration_sources_compile(self) -> None:
+        """Compile every integration module without importing Home Assistant."""
+        source_files = sorted(_INTEGRATION_DIR.rglob("*.py"))
+        self.assertTrue(source_files)
+        for source_file in source_files:
+            with self.subTest(source_file=source_file.relative_to(_ROOT)):
+                compile(source_file.read_bytes(), str(source_file), "exec")
+
+
+class PythonClientSmokeTests(unittest.TestCase):
+    """Exercise the actual SDK and binary dependencies without network calls."""
+
+    def test_client_release(self) -> None:
+        """Use the exact declared client release or source revision."""
+        from python_frank_energie import FrankEnergie
+
         manifest = json.loads(
             (_INTEGRATION_DIR / "manifest.json").read_text(encoding="utf-8")
         )
@@ -48,9 +66,12 @@ class Python315SmokeTests(unittest.TestCase):
                 installed_url.get("vcs_info", {}).get("commit_id"), requested_revision
             )
         self.assertTrue(callable(FrankEnergie))
+        print(f"python-frank-energie: {version('python-frank-energie')}")
 
     def test_upstream_models_parse_offline(self) -> None:
         """Exercise actual client models without contacting Frank Energie."""
+        from python_frank_energie import ContractPriceResolutionState, PriceData
+
         resolution = ContractPriceResolutionState.from_dict(
             {
                 "activeOption": "PT15M",
@@ -67,6 +88,7 @@ class Python315SmokeTests(unittest.TestCase):
 
     def test_pydantic_runtime(self) -> None:
         """Confirm the client's Pydantic dependency can validate data."""
+        from pydantic import BaseModel, ConfigDict
 
         class PriceContract(BaseModel):
             """Represent an isolated strict parser sanity check."""
@@ -76,14 +98,6 @@ class Python315SmokeTests(unittest.TestCase):
 
         parsed = PriceContract.model_validate({"total": 0.25})
         self.assertEqual(parsed.model_dump(mode="json"), {"total": 0.25})
-
-    def test_integration_sources_compile(self) -> None:
-        """Compile every integration module without importing Home Assistant."""
-        source_files = sorted(_INTEGRATION_DIR.rglob("*.py"))
-        self.assertTrue(source_files)
-        for source_file in source_files:
-            with self.subTest(source_file=source_file.relative_to(_ROOT)):
-                compile(source_file.read_bytes(), str(source_file), "exec")
 
 
 if __name__ == "__main__":

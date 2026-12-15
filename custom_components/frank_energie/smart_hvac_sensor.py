@@ -339,12 +339,14 @@ def _async_sync_equipment(
 
         device_registry.async_get_or_create(
             config_entry_id=entry_id,
-            identifiers=inventory_device_identifiers(entry_id, "hvac", identifier),
-            name=device.display_name or device.model or device.brand or "HVAC",
-            manufacturer=device.brand,
-            model=device.model,
-            entry_type=None,
-            via_device_id=service_device_id,
+            **DeviceInfo(
+                identifiers=inventory_device_identifiers(entry_id, "hvac", identifier),
+                name=device.display_name or device.model or device.brand or "HVAC",
+                manufacturer=device.brand,
+                model=device.model,
+                entry_type=None,
+                via_device_id=service_device_id,
+            ).as_dict(),
         )
         if previous_device is None or registered_device is None:
             sensors.extend(

@@ -27,6 +27,7 @@ Do not use AI to:
 - fabricate Home Assistant APIs or Frank Energie API behavior
 - introduce undocumented functionality or hidden logic
 - expose API tokens, credentials, user data, or personal information
+- introduce or preserve deprecated API usage in changed code or tests, or conceal deprecation diagnostics; follow the mandatory no-deprecated-APIs rule in [AGENTS.md](AGENTS.md)
 - bypass CI, quality checks, reviews, or test requirements
 - merge code without understanding its behavior
 

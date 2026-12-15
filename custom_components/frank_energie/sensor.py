@@ -9,10 +9,11 @@ import asyncio
 from collections import Counter
 import logging
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from math import isfinite
 from typing import Any, Callable, ClassVar, Final, Generic, Optional, TypeVar, Union
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -49,6 +50,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 from python_frank_energie.models import (
     EnodeCharger,
+    Price,
     PriceData,
     SmartBattery,
     SmartBatterySummary,
@@ -135,6 +137,7 @@ from .coordinator import (
 from .helpers import (
     async_sync_contract_entities,
     known_site_contracts,
+    price_date_window,
     register_service_device,
     resolve_gas_unit,
     service_device_info,
@@ -150,6 +153,51 @@ from .statistics import lowest_window
 _DataT = TypeVar("_DataT")
 _LOGGER = logging.getLogger(__name__)
 FORMAT_DATE = "%d-%m-%Y"
+
+
+def _previous_hour_price(series: PriceData | None) -> Price | None:
+    """Find the UTC previous hour's starting interval across DST transitions."""
+    if series is None:
+        return None
+    hour_start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    previous_start = hour_start - timedelta(hours=1)
+    return next(
+        (
+            price
+            for price in series.all
+            if price.date_from.astimezone(UTC)
+            <= previous_start
+            < price.date_till.astimezone(UTC)
+        ),
+        None,
+    )
+
+
+def _previous_hour_value(series: PriceData | None, *, market: bool) -> float | None:
+    """Return the previous hour's market or all-in price when available."""
+    price = _previous_hour_price(series)
+    if price is None:
+        return None
+    return price.market_price if market else price.total
+
+
+def _price_periods_today(series: PriceData | None) -> int | None:
+    """Count current-day intervals, or return unknown for an absent series."""
+    if series is None:
+        return None
+    today = dt_util.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+    start, end = price_date_window(today)
+    return sum(start <= price.date_from.astimezone(UTC) < end for price in series.all)
+
+
+def _electricity_day_attributes(series: PriceData | None) -> dict[str, bool]:
+    """Mark an Amsterdam clock-change day without counting retained history."""
+    if not _price_periods_today(series):
+        return {}
+    today = dt_util.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+    start, end = price_date_window(today)
+    return {"DST": True} if end - start != timedelta(days=1) else {}
+
 
 _INSIGHT_SENSOR_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -526,25 +574,25 @@ class FrankEnergieBatterySessionSensor(
             return {}
 
     @property
-    def device_info(self) -> dict | None:
-        """Return device info."""
+    def device_info(self) -> DeviceInfo | None:
+        """Return device metadata without changing existing battery identities."""
         if self._is_total:
             entry = self.coordinator.config_entry
-            return {
-                "identifiers": {
+            return DeviceInfo(
+                identifiers={
                     (DOMAIN, f"{entry.entry_id}_{self.entity_description.service_name}")
                 },
-                "name": f"Frank Energie - {self.entity_description.service_name}",
-            }
+                name=f"Frank Energie - {self.entity_description.service_name}",
+            )
 
         if not self._battery_id:
             return None
-        return {
-            "identifiers": {(DOMAIN, self._battery_id)},
-            "name": f"Smart Battery {self._battery_id}",
-            "manufacturer": "Frank Energie",
-            "model": "SmartBattery",
-        }
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._battery_id)},
+            name=f"Smart Battery {self._battery_id}",
+            manufacturer="Frank Energie",
+            model="SmartBattery",
+        )
 
     def _logger(self):
         import logging
@@ -2171,10 +2219,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=3,
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
-        value_fn=lambda data: (
-            data[DATA_ELECTRICITY].previous_hour.total
-            if data[DATA_ELECTRICITY].previous_hour
-            else None
+        value_fn=lambda data: _previous_hour_value(
+            data[DATA_ELECTRICITY], market=False
         ),
         entity_registry_enabled_default=True,
     ),
@@ -2580,13 +2626,8 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         icon="mdi:numeric-0-box-multiple",
         suggested_display_precision=0,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data[DATA_ELECTRICITY].length,
-        attr_fn=lambda data: (
-            {"DST": True}
-            if data[DATA_ELECTRICITY].length == 25
-            or data[DATA_ELECTRICITY].length == 49
-            else {}
-        ),
+        value_fn=lambda data: _price_periods_today(data[DATA_ELECTRICITY]),
+        attr_fn=lambda data: _electricity_day_attributes(data[DATA_ELECTRICITY]),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
     ),
@@ -2597,7 +2638,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=0,
         state_class=SensorStateClass.MEASUREMENT,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: data[DATA_GAS].length if data[DATA_GAS] else None,
+        value_fn=lambda data: _price_periods_today(data[DATA_GAS]),
         entity_registry_enabled_default=True,
         entity_registry_visible_default=True,
     ),
@@ -2608,11 +2649,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         native_unit_of_measurement=UNIT_ELECTRICITY,
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
-        value_fn=lambda data: (
-            data[DATA_ELECTRICITY].previous_hour.market_price
-            if data[DATA_ELECTRICITY].previous_hour
-            else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_ELECTRICITY], market=True),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(
@@ -2665,11 +2702,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: (
-            data[DATA_GAS].previous_hour.total
-            if data[DATA_GAS] and data[DATA_GAS].previous_hour
-            else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_GAS], market=False),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(
@@ -2695,11 +2728,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         service_name=SERVICE_NAME_GAS_PRICES,
-        value_fn=lambda data: (
-            data[DATA_GAS].previous_hour.market_price
-            if data[DATA_GAS] and data[DATA_GAS].previous_hour
-            else None
-        ),
+        value_fn=lambda data: _previous_hour_value(data[DATA_GAS], market=True),
         entity_registry_enabled_default=True,
     ),
     FrankEnergieEntityDescription(
@@ -4530,8 +4559,8 @@ class FrankEnergieSmartBatterySensor(FrankEnergieSensor):
         )
 
     @property
-    def device_info(self) -> DeviceInfo | None:
-        """Return device info."""
+    def device_info(self) -> DeviceInfo:
+        """Return the battery's metadata and registered parent device ID."""
         info = DeviceInfo(
             identifiers=inventory_device_identifiers(
                 self._entry.entry_id, "battery", self._battery_id

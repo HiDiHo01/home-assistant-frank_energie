@@ -39,10 +39,7 @@ pytestmark = pytest.mark.asyncio
 def _find_device(
     device_registry: dr.DeviceRegistry, entry_id: str, identifier: tuple[str, str]
 ) -> dr.DeviceEntry | None:
-    """Look up a device by identifier without relying on either
-    async_get_device variant, so the assertion works regardless of which one
-    the installed HA Core provides.
-    """
+    """Independently inspect entry-owned registry devices by identifier."""
     entries = dr.async_entries_for_config_entry(device_registry, entry_id)
     return next((d for d in entries if identifier in d.identifiers), None)
 
@@ -111,7 +108,7 @@ async def test_setup_entry_removes_obsolete_battery_sessions_device(
     enable_custom_integrations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Setup removes the obsolete Battery Sessions device using entry-scoped lookup."""
+    """Remove obsolete Battery Sessions through entry-scoped lookup."""
     entry = await _prepare_unauthenticated_entry(hass, aioclient_responses, freezer)
 
     identifier = (DOMAIN, f"{entry.entry_id}_{SERVICE_NAME_BATTERY_SESSIONS}")

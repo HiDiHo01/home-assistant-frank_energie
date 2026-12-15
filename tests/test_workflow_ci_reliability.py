@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -55,7 +56,7 @@ def _load_baseline_checker() -> ModuleType:
 def test_link_check_retries_and_verifies_a_pinned_binary() -> None:
     """Verify the pinned Lychee binary and keep accepted status codes narrowly scoped."""
     install_step = _named_step(
-        "link-check.yml", "link-check", "Install verified Lychee release"
+        "link-check.yml", "link-check", "Install verified Lychee stable release"
     )
     environment = install_step["env"]
     assert isinstance(environment, dict)
@@ -169,7 +170,8 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["strategy"]["matrix"]["include"] == [
         {"python-version": "3.14.10", "experimental": False},
-        {"python-version": "3.15.2", "experimental": True},
+        {"python-version": "3.15.3", "experimental": True},
+        {"python-version": "3.16.0-alpha.2", "experimental": True},
     ]
     assert job["continue-on-error"] == "${{ matrix.experimental }}"
     assert job["strategy"]["fail-fast"] is False
@@ -181,7 +183,9 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     wheel_step = _named_step(
         "ci.yaml", "run", "Diagnose experimental Python wheel availability"
     )
-    assert wheel_step["if"] == "${{ matrix.experimental }}"
+    assert wheel_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.smoke_tooling.outcome == 'success' }}"
+    )
     assert "parse_wheel_filename" in str(wheel_step["run"])
     assert "sys_tags" in str(wheel_step["run"])
     install_step = _named_step("ci.yaml", "run", "Install dependencies with Poetry")
@@ -189,18 +193,23 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert install_step["timeout-minutes"] == 10
     assert "poetry sync --with dev --no-root" in str(install_step["run"])
     client_step = _named_step(
-        "ci.yaml", "run", "Install Python 3.15 upstream client for offline smoke tests"
+        "ci.yaml", "run", "Install experimental upstream client for offline smoke tests"
     )
-    assert client_step["if"] == "${{ matrix.experimental }}"
+    assert client_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.python.outcome == 'success' }}"
+    )
     assert "--only-binary=:all:" in str(client_step["run"])
     assert 'pip install --no-deps "$client_requirement"' in str(client_step["run"])
     assert "importlib.metadata import requires" in str(client_step["run"])
     assert "manifest.json" in str(client_step["run"])
     smoke_step = _named_step(
-        "ci.yaml", "run", "Run Python 3.15 upstream client smoke tests"
+        "ci.yaml", "run", "Run experimental upstream client smoke tests"
     )
-    assert smoke_step["if"] == "${{ matrix.experimental }}"
-    assert "test_python315_smoke.py" in str(smoke_step["run"])
+    assert smoke_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.smoke_install.outcome == 'success' }}"
+    )
+    assert "test_python_smoke.py" in str(smoke_step["run"])
+    assert "PythonClientSmokeTests" in str(smoke_step["run"])
     assert _named_step("ci.yaml", "run", "Test with pytest")["if"] == (
         "${{ !cancelled() && !matrix.experimental && steps.environment.outcome == 'success' }}"
     )
@@ -220,6 +229,58 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert "--select=E9,F63,F7,F82" in str(
         _named_step("ci.yaml", "run", "Lint with flake8")["run"]
     )
+
+
+def test_experimental_smoke_reports_independent_outcomes() -> None:
+    """Keep syntax and wheel diagnostics available before SDK installation."""
+    job = _read_workflow("ci.yaml")["jobs"]["run"]
+    names = [step["name"] for step in job["steps"]]
+    syntax_name = "Run experimental interpreter and syntax smoke tests"
+    audit_name = "Diagnose experimental Python wheel availability"
+    client_name = "Install experimental upstream client for offline smoke tests"
+    assert names.index(syntax_name) < names.index(audit_name)
+    assert names.index(audit_name) < names.index(client_name)
+
+    syntax = _named_step("ci.yaml", "run", syntax_name)
+    assert syntax["if"] == "${{ matrix.experimental }}"
+    assert syntax["env"]["EXPECTED_PYTHON_VERSION"] == "${{ matrix.python-version }}"
+    assert "PythonSyntaxSmokeTests" in syntax["run"]
+    assert "-W error::DeprecationWarning" in syntax["run"]
+
+    client = _named_step("ci.yaml", "run", client_name)
+    assert '--only-binary=:all: --no-deps "$client_requirement"' in client["run"]
+    smoke = _named_step(
+        "ci.yaml", "run", "Run experimental upstream client smoke tests"
+    )
+    assert "-W error::DeprecationWarning" in smoke["run"]
+    summary = _named_step(
+        "ci.yaml", "run", "Summarize experimental Python compatibility"
+    )
+    assert summary["env"]["SYNTAX_OUTCOME"] == "${{ steps.syntax.outcome }}"
+    assert summary["env"]["WHEEL_AUDIT_OUTCOME"] == "${{ steps.wheel_audit.outcome }}"
+    assert "skipped SDK tests are not a pass" in summary["run"]
+
+
+def test_experimental_syntax_smoke_runs_without_site_packages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Execute the actual syntax suite without loading installed SDK or HA."""
+    script = ROOT / ".github" / "helpers" / "test_python_smoke.py"
+    command = [sys.executable, "-S", str(script), "PythonSyntaxSmokeTests", "-v"]
+    actual = ".".join(str(part) for part in sys.version_info[:3])
+    monkeypatch.setenv("EXPECTED_PYTHON_VERSION", actual)
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Ran 2 tests" in result.stderr
+
+    monkeypatch.setenv("EXPECTED_PYTHON_VERSION", "0.0.0")
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr
 
 
 def test_homeassistant_test_dependencies_match_the_official_plugin() -> None:
@@ -243,84 +304,202 @@ def test_homeassistant_test_dependencies_match_the_official_plugin() -> None:
     assert "pytest-homeassistant-custom-component" not in locked_versions
 
 
-HA_LATEST_JOB = "ha-2026-12"
-HA_LATEST_PROJECT = Path(".github/ci/ha-2026.12.2")
-
-
-def _poetry_dependencies(project: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Read runtime and development dependency declarations from a Poetry project."""
-    poetry = tomllib.loads(project.read_text(encoding="utf-8"))["tool"]["poetry"]
-    return poetry["dependencies"], poetry["group"]["dev"]["dependencies"]
-
-
-def test_ha_latest_lock_is_permanent_and_keeps_runtime_dependencies() -> None:
-    """Keep both HA pins aligned without changing the integration's runtime pins."""
-    job = _read_workflow("ci.yaml")["jobs"][HA_LATEST_JOB]
-    assert job["permissions"] == {"contents": "read"}
-    assert "if" not in job
-    assert job.get("continue-on-error", False) is False
-    root_runtime, root_dev = _poetry_dependencies(ROOT / "pyproject.toml")
-    latest_runtime, latest_dev = _poetry_dependencies(
-        ROOT / HA_LATEST_PROJECT / "pyproject.toml"
+def test_latest_homeassistant_validation_is_blocking_and_isolated() -> None:
+    """Preserve the locked suite and require real latest-release test evidence."""
+    workflow = _read_workflow("ci.yaml")
+    assert workflow[True]["schedule"]
+    jobs = workflow["jobs"]
+    latest = jobs["latest-home-assistant"]
+    assert latest.get("continue-on-error", False) is False
+    assert "if" not in latest
+    assert latest["permissions"] == {"contents": "read"}
+    locked = jobs["run"]
+    assert locked["needs"] == "latest-home-assistant"
+    assert "!cancelled()" in locked["if"]
+    gate = _named_step("ci.yaml", "run", "Require latest-release validation")
+    assert "!matrix.experimental" in gate["if"]
+    assert "needs.latest-home-assistant.result != 'success'" in gate["if"]
+    assert (
+        subprocess.run(
+            ["bash", "-c", gate["run"]], capture_output=True, timeout=5, check=False
+        ).returncode
+        == 1
     )
-    assert latest_runtime == root_runtime
-    assert latest_dev == {
-        **root_dev,
-        "homeassistant": "2026.12.2",
-        "pytest-homeassistant": "2026.12.2",
-    }
-    lock = tomllib.loads(
-        (ROOT / HA_LATEST_PROJECT / "poetry.lock").read_text(encoding="utf-8")
+
+    checkout = _named_step("ci.yaml", "latest-home-assistant", "Checkout candidate")
+    assert "github.event.pull_request.head.sha" in checkout["with"]["ref"]
+    assert "|| github.sha" in checkout["with"]["ref"]
+    assert checkout["with"]["persist-credentials"] is False
+    resolve = _named_step(
+        "ci.yaml", "latest-home-assistant", "Resolve isolated latest-release lock"
     )
-    versions = {package["name"]: package["version"] for package in lock["package"]}
-    assert versions["homeassistant"] == versions["pytest-homeassistant"] == "2026.12.2"
-    assert versions["python-frank-energie"] == root_runtime[
-        "python-frank-energie"
-    ].removeprefix("==")
+    command = resolve["run"]
+    assert 'project="$RUNNER_TEMP/latest-ha"' in command
+    assert 'cp pyproject.toml poetry.lock "$project/"' in command
+    assert 'cd "$project"' in command
+    assert "poetry add --group dev --lock" in command
+    assert '"homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"' in command
+    assert "poetry check --lock" in command
+    assert "homeassistant/package_constraints.txt?ref=$HA_VERSION" in command
+    assert "--anyio-pin" in command
+    assert '"$anyio_pin"' in command
+    assert "git diff --exit-code HEAD -- pyproject.toml poetry.lock" in command
 
 
-def _run_ha_latest_step(
-    name: str, root: Path, runner_temp: Path
+def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
+    """Verify release discovery, installation, test execution and evidence."""
+    job = "latest-home-assistant"
+    discover = _named_step("ci.yaml", job, "Resolve latest stable Core release")
+    assert "repos/home-assistant/core/releases/latest" in discover["run"]
+    assert "latest_homeassistant.py" in discover["run"]
+    install = _named_step(
+        "ci.yaml", job, "Install isolated latest-release dependencies"
+    )
+    assert "poetry sync --with dev --no-root" in install["run"]
+    assert "poetry run python -m pip check" in install["run"]
+    verify = _named_step("ci.yaml", job, "Verify latest-release environment")
+    assert "version(package) != expected" in verify["run"]
+    assert "actual_anyio != expected_anyio" in verify["run"]
+    assert "anyio-pin.txt" in verify["run"]
+    assert "import_module('homeassistant.core')" in verify["run"]
+    assert "import_module('pytest_homeassistant')" in verify["run"]
+    test = _named_step("ci.yaml", job, "Test latest stable Home Assistant")
+    assert '.venv/bin/python" -m pytest tests -ra' in test["run"]
+    assert "-W error::RuntimeWarning" in test["run"]
+    assert "-W error::pytest.PytestUnraisableExceptionWarning" in test["run"]
+    assert "--junitxml=" in test["run"]
+    recheck = _named_step("ci.yaml", job, "Verify release is still current")
+    assert "repos/home-assistant/core/releases/latest" in recheck["run"]
+    assert '--expected "$HA_VERSION"' in recheck["run"]
+    evidence = _named_step("ci.yaml", job, "Upload latest-release validation evidence")
+    for filename in (
+        "poetry.lock",
+        "pytest-results.xml",
+        "candidate-sha.txt",
+        "core-package-constraints.txt",
+        "anyio-pin.txt",
+    ):
+        assert filename in evidence["with"]["path"]
+
+
+def _run_latest_ha_step(
+    name: str,
+    root: Path,
+    runner_temp: Path,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the actual GitHub Actions Bash step without network or credentials."""
-    step = _named_step("ci.yaml", HA_LATEST_JOB, name)
+    """Execute the actual latest-release workflow step in an isolated harness."""
+    step = _named_step("ci.yaml", "latest-home-assistant", name)
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step["run"])],
         cwd=root,
-        env={"PATH": os.defpath, "RUNNER_TEMP": str(runner_temp)},
+        env={
+            "PATH": os.defpath,
+            "RUNNER_TEMP": str(runner_temp),
+            **(extra_env or {}),
+        },
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=15,
         check=False,
     )
+
+
+def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> None:
+    """Execute the resolver with local Git and offline dependency tooling."""
+    root = tmp_path / "source repo"
+    runner_temp = tmp_path / "runner temp"
+    tools_dir = tmp_path / "tools"
+    root.mkdir()
+    runner_temp.mkdir()
+    tools_dir.mkdir()
+    for name in ("pyproject.toml", "poetry.lock"):
+        (root / name).write_text("unchanged minimum", encoding="utf-8")
+    helper = Path(".github/helpers/latest_homeassistant.py")
+    (root / helper).parent.mkdir(parents=True)
+    (root / helper).write_bytes((ROOT / helper).read_bytes())
+
+    commands = [
+        ["init", "-b", "main"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        ["rev-parse", "HEAD"],
+    ]
+    for command in commands:
+        git_result = subprocess.run(
+            ["git", *command],
+            cwd=root,
+            env={"PATH": os.defpath},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    candidate_sha = git_result.stdout.strip()
+
+    (tools_dir / "python").symlink_to(sys.executable)
+    gh = tools_dir / "gh"
+    gh.write_text("#!/bin/bash\nprintf 'anyio==4.16.0\\n'\n", encoding="utf-8")
+    gh.chmod(0o755)
+    poetry = tools_dir / "poetry"
+    poetry.write_text(
+        '#!/bin/bash\n'
+        'test -z "${GH_TOKEN+x}" || exit 91\n'
+        'printf "%s\\n" "$PWD|$*" >> "$POETRY_LOG"\n',
+        encoding="utf-8",
+    )
+    poetry.chmod(0o755)
+    poetry_log = tmp_path / "poetry.log"
+    result = _run_latest_ha_step(
+        "Resolve isolated latest-release lock",
+        root,
+        runner_temp,
+        {
+            "PATH": f"{tools_dir}{os.pathsep}{os.defpath}",
+            "GH_TOKEN": "synthetic-token",
+            "HA_VERSION": "2026.12.2",
+            "CANDIDATE_SHA": candidate_sha,
+            "POETRY_LOG": str(poetry_log),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    project = runner_temp / "latest-ha"
+    for name in ("pyproject.toml", "poetry.lock"):
+        assert (project / name).read_text(encoding="utf-8") == "unchanged minimum"
+        assert (root / name).read_text(encoding="utf-8") == "unchanged minimum"
+    assert (project / "candidate-sha.txt").read_text().strip() == candidate_sha
+    assert (project / "home-assistant-version.txt").read_text().strip() == "2026.12.2"
+    assert (project / "anyio-pin.txt").read_text().strip() == "anyio==4.16.0"
+    assert poetry_log.read_text(encoding="utf-8").splitlines() == [
+        f"{project}|env use python",
+        f"{project}|add --group dev --lock homeassistant==2026.12.2 "
+        "pytest-homeassistant==2026.12.2 anyio==4.16.0",
+        f"{project}|check --lock",
+    ]
 
 
 @pytest.mark.parametrize(
     "pytest_status", [0, 19, None], ids=["passes", "fails", "missing-python"]
 )
-def test_ha_latest_workflow_runs_staged_python_and_propagates_failure(
+def test_latest_homeassistant_runs_staged_python_and_propagates_failure(
     tmp_path: Path, pytest_status: int | None
 ) -> None:
-    """Stage a separate project, execute the YAML step, and preserve its exit code."""
+    """Execute the real pytest step with a stub interpreter and verify its exit."""
     root = tmp_path / "source repo"
     runner_temp = tmp_path / "runner temp"
-    latest_project = root / HA_LATEST_PROJECT
-    latest_project.mkdir(parents=True)
-    for name in ("pyproject.toml", "poetry.lock"):
-        (root / name).write_text("unchanged minimum", encoding="utf-8")
-        (latest_project / name).write_text("committed latest", encoding="utf-8")
-
-    staged = _run_ha_latest_step(
-        "Stage committed HA 2026.12.2 project and lock", root, runner_temp
-    )
-    assert staged.returncode == 0, staged.stderr
-    staged_project = runner_temp / "ha-2026.12.2"
-    for name in ("pyproject.toml", "poetry.lock"):
-        assert (staged_project / name).read_text(encoding="utf-8") == "committed latest"
-        assert (latest_project / name).read_text(encoding="utf-8") == "committed latest"
-        assert (root / name).read_text(encoding="utf-8") == "unchanged minimum"
-
-    interpreter = staged_project / ".venv/bin/python"
+    root.mkdir()
+    project = runner_temp / "latest-ha"
+    interpreter = project / ".venv/bin/python"
     if pytest_status is not None:
         interpreter.parent.mkdir(parents=True)
         interpreter.write_text(
@@ -328,7 +507,7 @@ def test_ha_latest_workflow_runs_staged_python_and_propagates_failure(
             encoding="utf-8",
         )
         interpreter.chmod(0o755)
-    result = _run_ha_latest_step("Test with HA 2026.12.2", root, runner_temp)
+    result = _run_latest_ha_step("Test latest stable Home Assistant", root, runner_temp)
     if pytest_status is None:
         assert result.returncode == 127
         assert str(interpreter) in result.stderr
@@ -340,9 +519,102 @@ def test_ha_latest_workflow_runs_staged_python_and_propagates_failure(
         "pytest",
         "tests",
         "-ra",
-        "--log-cli-level=WARNING",
-        "--junitxml=pytest-ha-2026.12.2.xml",
+        "-W",
+        "error::RuntimeWarning",
+        "-W",
+        "error::pytest.PytestUnraisableExceptionWarning",
+        f"--junitxml={project}/pytest-results.xml",
     ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected", "accepted"),
+    [
+        ({"tag_name": "2026.12.2", "draft": False, "prerelease": False}, None, True),
+        (
+            {"tag_name": "2026.12.2", "draft": False, "prerelease": False},
+            "2026.12.2",
+            True,
+        ),
+        (
+            {"tag_name": "2026.12.3", "draft": False, "prerelease": False},
+            "2026.12.2",
+            False,
+        ),
+        ({"tag_name": "2026.12.2", "draft": True, "prerelease": False}, None, False),
+        ({"tag_name": "2026.12.2b1", "draft": False, "prerelease": True}, None, False),
+        (
+            {"tag_name": "2026.12.2rc1", "draft": False, "prerelease": False},
+            None,
+            False,
+        ),
+        (
+            {"tag_name": "2026.12.2\nversion=bad", "draft": False, "prerelease": False},
+            None,
+            False,
+        ),
+        ({"tag_name": "2026.12.2", "prerelease": False}, None, False),
+        ({"tag_name": "2026.13.2", "draft": False, "prerelease": False}, None, False),
+        ({"message": "API rate limit exceeded"}, None, False),
+        ([], None, False),
+    ],
+)
+def test_latest_homeassistant_release_parser(
+    payload: object, expected: str | None, accepted: bool
+) -> None:
+    """Execute the real release selector against stable and invalid metadata."""
+    script = ROOT / ".github" / "helpers" / "latest_homeassistant.py"
+    command = [sys.executable, str(script)]
+    if expected is not None:
+        command.extend(["--expected", expected])
+    result = subprocess.run(
+        command,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "2026.12.2\n"
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ("# Core constraints\nanyio==4.16.0\nh11==0.16.0\n", "anyio==4.16.0"),
+        ("anyio==4.15.1\n", "anyio==4.15.1"),
+        ("# anyio==4.16.0\n", None),
+        ("anyio>=4.16.0\n", None),
+        ("anyio==4.16.0\nanyio==4.15.1\n", None),
+        ("anyio==4.16.0; python_version > '3.13'\n", None),
+        ("anyio==4.16.0 --extra-index-url https://example.invalid\n", None),
+        ("anyio==4.16.0rc1\n", None),
+    ],
+)
+def test_latest_homeassistant_anyio_constraint(
+    constraints: str, expected: str | None
+) -> None:
+    """Use only the exact official stable AnyIO constraint, failing closed."""
+    script = ROOT / ".github" / "helpers" / "latest_homeassistant.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--anyio-pin"],
+        input=constraints,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{expected}\n"
 
 
 def test_flake8_parser_recognizes_diagnostics() -> None:

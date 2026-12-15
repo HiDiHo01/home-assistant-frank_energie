@@ -19,15 +19,19 @@ unavailable instructions rather than inventing exceptions.
 - Use the official `pytest-homeassistant` plugin matching Home Assistant
   Core. Keep asyncio auto mode and function-scoped fixture loops. Never
   co-install the obsolete custom-component plugin.
-- The experimental Python 3.15 client smoke job is not a full Home Assistant
-  test environment. Do not present its result as equivalent to the required
-  Home Assistant suite.
+- The experimental Python 3.15 and 3.16 client smoke jobs are not full Home
+  Assistant test environments. Run shared interpreter/syntax tests before
+  attempting SDK installation; audit wheel availability separately. Report
+  actual setup and smoke outcomes per interpreter; do not present missing
+  wheels, skipped tests or a green smoke result as full HA compatibility.
 - Inspect [conftest.py](conftest.py) and [utils.py](utils.py) before creating
   fixtures. Reuse `frank_energie_setup`, `MockConfigEntry`,
   `ResponseMocks`, and the existing provider mock fixtures where suitable.
   Keep fixture changes narrowly scoped to avoid affecting unrelated tests.
 
 ## Test design
+
+- Apply the mandatory no-deprecated-APIs rule in the parent [AGENTS.md](../AGENTS.md) to assertions, fixtures, mocks and registry setup as well as production code. Replace deprecated calls without weakening assertions. Inspect both Home Assistant suites for repository-attributable deprecation reports; unresolved findings block completion and merge readiness.
 
 - Name tests after observable behavior. Give new and modified functions,
   including fixtures and helpers, descriptive docstrings and precise type
@@ -42,8 +46,12 @@ unavailable instructions rather than inventing exceptions.
   including site/device selection where relevant.
 - Use deterministic synthetic records and timezone-aware fixed dates. Use
   the freezer and Home Assistant event/time helpers instead of arbitrary
-  sleeps. Await scheduled work, cancel and await outstanding tasks, and
-  verify listener/resource cleanup.
+  sleeps. Bound every `asyncio.Event.wait()` or other test barrier with a timeout;
+  release barriers in `finally`, cancel and await outstanding tasks, and
+  verify listener/resource cleanup. When the wall clock is frozen, verify
+  that the running loop's monotonic clock advances during the bounded wait;
+  `real_asyncio=True` alone may not affect a loop created before the freezer
+  hook. Exercise a never-reached barrier to prove the timeout expires.
 - Keep fixtures isolated. Use temporary directories for storage and
   subprocess tests, bounded subprocess timeouts, scoped patches, and
   independent config entries. Never depend on test order or a real account.
@@ -62,7 +70,7 @@ Choose cases relevant to each behavior change:
 | Entities | Correct device/state class, units, enum options, availability, attributes and stable IDs |
 | Hardware | Discovery, reordered inventory, verified removal, rediscovery, registry ownership and cross-entry isolation |
 | Contract variants | Electricity-only, gas-only, combined and public mode where supported |
-| Prices and costs | Negative prices, genuine zero versus missing data, PT15M/PT60M, Amsterdam day boundaries and DST |
+| Prices and costs | Negative prices, genuine zero versus missing data, PT15M/PT60M overlap, 23:45 and midnight previous-hour/quarter values, Amsterdam day boundaries and DST |
 | Smart features | Independent activity, steering, connection and other resource states; missing summary versus explicit unknown |
 | Actions and diagnostics | Validated parameters, entry isolation, failure paths, no unintended requests and redaction |
 | Translations | Matching keys, enum options and placeholders across all shipped locales |
@@ -103,6 +111,11 @@ ruff format --check --diff custom_components tests
 ```
 
 Run focused tests first, then the full suite and applicable CI checks.
+Apply the mandatory latest-stable Home Assistant validation rule in the parent
+[AGENTS.md](../AGENTS.md#reproducible-home-assistant-test-environment).
+An older locked suite is insufficient: use an additional isolated environment
+with the verified latest stable Core and matching test plugin when necessary.
+Report that environment's exact version, candidate SHA and results separately.
 Install Ruff at the repository's configured version in the development
 environment if it is not already available. For workflow tests, ensure
 Node.js 24 is available. Report exact commit, Python/Core/plugin versions,

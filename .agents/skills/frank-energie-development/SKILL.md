@@ -31,6 +31,14 @@ This skill is a task workflow, not a replacement for repository policy.
 
 For external download changes, follow the [CI transport security policy](../../../AGENTS.md#external-ci-download-transport-security) and run `tests/test_workflow_link_security.py` with curl, OpenSSL and Bash available. Keep loopback fixtures separate from live credentials; validate the real Link Check job and scanner finding on the final candidate.
 
+For Lychee, pin a stable release asset ID and its published SHA-256 rather than
+an asset from the rotating nightly release. Verify both values against the
+upstream release and asset APIs before changing the workflow and the two
+workflow regression tests. A nightly asset may be deleted when a new build is
+published, causing an HTTP 404 before any documentation links are checked.
+Keep HTTPS-only transport, credential isolation and hash-before-extraction
+checks intact.
+
 ## Network-limited development
 
 When local Git or dependency downloads fail, use the existing **Flake8 and
@@ -86,7 +94,7 @@ A failure in [vehicle deadline PR #449](https://github.com/HiDiHo01/home-assista
 - Keep callback type hints and a clear docstring; preserve the exact expected call contract rather than broad `*args`/`**kwargs` shims that can hide integration regressions.
 - For tests claiming a specific Home Assistant state such as `unknown`, add the entity through the actual test entity platform and assert `hass.states.get(entity_id).state`. Checking only `native_value is None` and `available is True` does not prove serialization or registry behavior.
 - Diagnose failures from each required Python job's `Test with pytest` step and the shortest relevant traceback. Correct the test harness only when it violates the real API signature; do not change production availability logic to work around a faulty test callback.
-- After any new test or documentation change, rerun the **current-head** required Python 3.14.10 pytest/Flake8 gate, the limited experimental Python 3.15.2 client smoke job, and the pinned Ruff lint/format checks. A green client smoke job does not establish Home Assistant Python 3.15 compatibility.
+- After any new test or documentation change, rerun the **current-head** required Python 3.14.10 pytest/Flake8 gate, the limited experimental Python 3.15.3 and 3.16.0-alpha.2 smoke jobs, and the pinned Ruff lint/format checks. A green client smoke job does not establish Home Assistant compatibility.
 
 Example callback for a focused platform setup test:
 
@@ -146,6 +154,10 @@ The fixes and regressions in [PR #454](https://github.com/HiDiHo01/home-assistan
 
 ## Validation commands
 
+Apply the mandatory no-deprecated-APIs rule in [AGENTS.md](../../../AGENTS.md) to all changed code and tests. Migrate confirmed deprecated calls, including compatibility fallbacks, and preserve regression coverage. Inspect both suites' warning summaries and logs; unresolved repository-owned deprecations block completion and merge readiness. Track third-party deprecations separately without suppressing them.
+
+Apply the [mandatory latest-stable Home Assistant validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). Verify the newest stable Core release, run the full suite with its matching test plugin on the final candidate, and retain the existing locked checks. Use the existing `Latest stable Home Assistant` CI job and inspect its generated lock, version evidence, warning summary and JUnit report. Check that the existing locked job still executes and propagates any latest-release failure. Do not declare merge readiness if this validation is unavailable.
+
 Run the checks relevant to the change from the repository root, using the repository's configured environments and versions. Do not present a missing tool or unexecuted check as passing.
 
 ```bash
@@ -174,8 +186,8 @@ For workflow or release-manifest changes, also run `poetry run pytest -q tests/t
 ### Python setup failures in CI
 
 1. Read the failing Python setup step and identify the actual runner image, architecture, and requested patch. Check that combination against the official build manifest before changing the Python matrix or dependencies. [GitHub Actions Python build manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json)
-2. If a rolling runner label moved to an image without the minimum patch, choose a fixed image with builds for both matrix entries. Reproduce locally with the exact minimum interpreter and the existing Poetry lock.
-3. Run workflow regression tests and verify Python 3.14.10 reaches and passes the complete Home Assistant pytest suite on the current PR head. Independently inspect the experimental Python 3.15.2 job: it reports unavailable wheels for the full Home Assistant dependency lock, installs only the manifest-pinned upstream price client with binary wheels, and runs standalone offline import/model/integration syntax smoke tests. A green result is **not** Home Assistant compatibility. Record setup failures separately from test failures.
+2. If a rolling runner label moved to an image without the minimum patch, choose a fixed image with builds for every matrix entry. Reproduce locally with the exact minimum interpreter and the existing Poetry lock.
+3. Run workflow regression tests and verify Python 3.14.10 reaches and passes the complete Home Assistant pytest suite on the current PR head. Independently inspect the experimental Python 3.15.3 and 3.16.0-alpha.2 jobs. Both use the shared standalone smoke suite; verify the exact interpreter and run source compilation before any third-party installation, audit unavailable wheels, then install the manifest-pinned upstream client with binary runtime dependencies and run offline SDK/model tests. Record interpreter, syntax, audit, installation and SDK outcomes separately. A missing wheel or skipped SDK test is not a pass. Deprecation, syntax and runtime warnings fail smoke tests. A green result is **not** Home Assistant compatibility.
 
 ## PR and completion rules
 

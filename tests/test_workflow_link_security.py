@@ -31,7 +31,7 @@ def _install_script() -> str:
     return next(
         step["run"]
         for step in steps
-        if step["name"] == "Install verified Lychee release"
+        if step["name"] == "Install verified Lychee stable release"
     )
 
 

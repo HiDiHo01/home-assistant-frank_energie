@@ -961,6 +961,7 @@ def test_enode_charger_sensor_properties_and_value(
     assert sensor.device_info.manufacturer == "Wallbox"
     assert sensor.device_info.model == "Copper"
     assert sensor.device_info.name == "Wallbox Copper"
+    assert "via_device_id" not in sensor.device_info.as_dict()
     assert sensor.native_value == "Wallbox"
 
     # Find and test the charge rate sensor
@@ -1045,6 +1046,7 @@ async def test_enode_charger_device_nests_under_parent(
         d for d in ENODE_CHARGER_SENSOR_TYPES if d.key == "charger_brand"
     )
     sensor = EnodeChargerSensor(coordinator, description, charger, via_device_id)
+    assert "via_device" not in sensor.device_info.as_dict()
     assert sensor.device_info.via_device_id == via_device_id
 
     parent, child = await _parent_and_child_devices_after_add(
@@ -1085,6 +1087,7 @@ async def test_smart_battery_device_nests_under_parent(hass: HomeAssistant) -> N
         "Sessy",
         via_device_id,
     )
+    assert "via_device" not in sensor.device_info.as_dict()
     assert sensor.device_info.via_device_id == via_device_id
 
     parent, child = await _parent_and_child_devices_after_add(

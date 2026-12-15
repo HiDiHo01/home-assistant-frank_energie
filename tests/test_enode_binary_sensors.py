@@ -25,6 +25,9 @@ from custom_components.frank_energie.const import (
     DATA_ENODE_VEHICLES,
     DOMAIN,
 )
+from custom_components.frank_energie.device_inventory import (
+    inventory_device_identifiers,
+)
 from custom_components.frank_energie.sensor import (
     ENODE_CHARGER_SENSOR_TYPES,
     ENODE_VEHICLE_SENSOR_TYPES,
@@ -107,7 +110,9 @@ def test_vehicle_binary_states_are_strict(
     assert sensor.is_on is expected
     assert sensor.unique_id == f"{DOMAIN}_vehicle-test_{key}"
     assert sensor.available is True
-    assert sensor.device_info.identifiers
+    assert sensor.device_info.identifiers == inventory_device_identifiers(
+        "test-entry", "vehicle", "vehicle-test"
+    )
 
 
 @pytest.mark.parametrize("key", tuple(CHARGER_FIELD_PATHS))
@@ -129,6 +134,29 @@ def test_charger_binary_states_are_strict(
     assert sensor.is_on is expected
     assert sensor.unique_id == f"{DOMAIN}_charger-test_{key}"
     assert sensor.available is True
+
+
+@pytest.mark.parametrize("parent_id", [None, "parent-registry-id"])
+def test_charger_binary_sensor_device_info_parent(parent_id: str | None) -> None:
+    """Preserve charger identity and use only the supported parent device ID."""
+    description = ENODE_CHARGER_BINARY_SENSOR_DESCRIPTIONS[0]
+    charger = _charger_data(True, CHARGER_FIELD_PATHS[description.key])
+    sensor = EnodeChargerBinarySensor(
+        _coordinator({DATA_ENODE_CHARGERS: SimpleNamespace(chargers=[charger])}),
+        description,
+        charger,
+        parent_id,
+    )
+    device_info = sensor.device_info
+    assert device_info.identifiers == inventory_device_identifiers(
+        "test-entry", "charger", "charger-test"
+    )
+    fields = device_info.as_dict()
+    assert "via_device" not in fields
+    if parent_id is None:
+        assert "via_device_id" not in fields
+    else:
+        assert device_info.via_device_id == parent_id
 
 
 def test_enode_binary_device_classes_and_icons() -> None:
