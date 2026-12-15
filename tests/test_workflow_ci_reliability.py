@@ -288,7 +288,9 @@ def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
     discover = _named_step("ci.yaml", job, "Resolve latest stable Core release")
     assert "repos/home-assistant/core/releases/latest" in discover["run"]
     assert "latest_homeassistant.py" in discover["run"]
-    install = _named_step("ci.yaml", job, "Install isolated latest-release dependencies")
+    install = _named_step(
+        "ci.yaml", job, "Install isolated latest-release dependencies"
+    )
     assert "poetry sync --with dev --no-root" in install["run"]
     assert "poetry run python -m pip check" in install["run"]
     verify = _named_step("ci.yaml", job, "Verify latest-release environment")
@@ -324,7 +326,11 @@ def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
         ),
         ({"tag_name": "2026.12.2", "draft": True, "prerelease": False}, None, False),
         ({"tag_name": "2026.12.2b1", "draft": False, "prerelease": True}, None, False),
-        ({"tag_name": "2026.12.2rc1", "draft": False, "prerelease": False}, None, False),
+        (
+            {"tag_name": "2026.12.2rc1", "draft": False, "prerelease": False},
+            None,
+            False,
+        ),
         (
             {"tag_name": "2026.12.2\nversion=bad", "draft": False, "prerelease": False},
             None,

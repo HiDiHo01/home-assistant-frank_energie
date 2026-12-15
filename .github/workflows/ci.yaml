@@ -349,7 +349,8 @@ jobs:
           printf 'Latest stable Home Assistant: %s\n' "$version"
 
       - name: Install Poetry
-        run: python -m pip install --only-binary :all: 'poetry==2.5.1'
+        run: |
+          python -m pip install --only-binary :all: 'poetry==2.5.1'
 
       - name: Resolve isolated latest-release lock
         id: resolve
