@@ -194,6 +194,8 @@ new head: previous-commit successes are historical, not new-head evidence.
 
 ## Merge-readiness decision
 
+Enforce the mandatory no-deprecated-APIs rule in [AGENTS.md](../../../AGENTS.md). Check production and test call sites against supported APIs and inspect both Home Assistant suites' logs and warning summaries. Any confirmed unresolved repository-owned deprecation blocks merge readiness. Report external dependency warnings and remediation separately; never approve a diagnostic suppression as a fix.
+
 Verify the latest published stable Home Assistant Core release and require full-suite results for that version and its matching test plugin on the current head, in accordance with the [mandatory validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). An older locked suite, a source comparison, or a client-only smoke test cannot establish latest-release compatibility.
 
 Mark **ready** only if current-head checks, latest-stable Home Assistant validation, required reviews, unresolved substantive feedback, merge conflicts, and relevant behavioral correctness are verified. Mark **blocked** with the exact reasons; use **unverified** where data or checks cannot be obtained. Do not merge without explicit authorization.

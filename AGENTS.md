@@ -61,7 +61,8 @@ When working with the latest Home Assistant release:
 * Verify dependency compatibility against the target Home Assistant version.
 * Use existing, supported APIs instead of private internals or compatibility workarounds.
 * Do not invent constants, callbacks, configuration fields, services, or entity properties.
-* Do not use deprecated APIs when a supported replacement exists.
+* **No deprecated APIs (mandatory):** Never introduce, retain in changed code, or reintroduce deprecated APIs, imports, aliases, attributes, methods, signatures, or compatibility shims in production code, tests, fixtures, scripts, or tooling. Verify against the latest stable Home Assistant Core, the supported Python versions, and the actual dependency APIs and official migration guidance. Replace every confirmed repository-owned deprecated call discovered during implementation, validation, or review with a supported equivalent; preserve behavior, identities, and regression coverage. If no supported replacement works across the supported versions, treat it as a compatibility blocker and obtain an explicit migration or minimum-version decision. Do not retain a deprecated fallback as a workaround.
+* Inspect logs and warning summaries for deprecations, including Home Assistant's logged or raised deprecation reports. Never suppress, filter, ignore, mock away, or downgrade diagnostics to make checks pass. Zero repository-attributable deprecation findings is a completion and merge-readiness requirement. For transitive dependency deprecations, identify the owning dependency and exact call site, track upstream remediation, and update compatible dependencies when authorized. Do not misclassify external warnings as integration defects or claim zero total warnings when they remain. Report unresolved dependency blockers separately.
 * Do not add speculative compatibility code for obsolete Home Assistant versions unless the repository explicitly requires it.
 
 Prefer a clean implementation for the declared minimum supported version. If compatibility constraints are unclear, inspect the repository's manifest, documentation, and CI configuration before changing them.
@@ -831,7 +832,7 @@ Review this repository as a senior Python engineer specializing in Home Assistan
 
 * Target the latest stable Home Assistant Core release and Python 3.14 or later.
 * Verify APIs against the current Home Assistant implementation and official documentation when necessary.
-* Flag deprecated APIs, incompatible imports, and unsupported entity or config-entry patterns.
+* Identify and remove deprecated APIs in repository-owned code and tests under the mandatory no-deprecated-APIs rule; flag incompatible imports and unsupported entity or config-entry patterns. Unresolved repository-owned deprecations block merge readiness.
 
 ## Correctness
 
