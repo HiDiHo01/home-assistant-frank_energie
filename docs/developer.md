@@ -30,7 +30,9 @@ The **Flake8 and pytest** workflow requires the complete Home Assistant 2026.11.
 
 The workflow uses Ubuntu 24.04 because GitHub publishes interpreter builds for both pinned Python releases for the Linux x64 runner. [GitHub Actions Python builds](https://github.com/actions/python-versions)
 
-`poetry.lock` is authoritative for reproducibility. Update Home Assistant and the matching `pytest-homeassistant` version together, regenerate the lockfile with the pinned Poetry version, and rerun the required 3.14.10 job plus the experimental 3.15.2 job. Record the actual interpreter and dependency versions with the results. The existing three skipped teardown cases remain visible in pytest's summary.
+The additional **Latest stable Home Assistant** job runs on pull requests, main pushes, manual runs and a daily schedule. It resolves the published stable Core release from the official GitHub release API, creates an isolated project under the runner's temporary directory, and resolves exact matching Core and `pytest-homeassistant` pins using the committed lock as its starting point. The repository lock and runtime SDK requirement remain unchanged. The job verifies the candidate SHA, interpreter and installed package versions, runs `pip check` and the complete pytest suite, fails on runtime or unraisable-coroutine warnings, and rechecks the release after testing. It uploads its separate resolved lock, environment metadata and JUnit report. The locked Python 3.14 job still runs if latest-release validation fails, but its final gate propagates the failure. A missing matching plugin, unavailable compatible dependency or new release during the run is a failure, not a successful skip. Daily scheduled runs validate the default branch; rerun the PR workflow if a newer stable release appears after its last successful check.
+
+`poetry.lock` is authoritative for reproducibility. Update Home Assistant and the matching `pytest-homeassistant` version together, regenerate the lockfile with the pinned Poetry version, and rerun both required Home Assistant jobs plus the experimental 3.15.2 job. Record the actual interpreter and dependency versions with the results. The existing three skipped teardown cases remain visible in pytest's summary.
 
 ## Documentation dependency lock
 
@@ -55,7 +57,7 @@ After the workflow change has been merged, open **Actions → Flake8 and pytest
 → Run workflow** and select the branch to validate. Manual runs retain the
 normal locked Python 3.14.10 environment, full pytest suite, Flake8 gates and
 JUnit report, and additionally run the configured Ruff lint and format checks.
-The experimental Python job remains non-blocking.
+The latest-stable Home Assistant job also runs and remains blocking. The experimental Python job remains non-blocking.
 
 Enable `export_git_bundle` only when an offline Git checkout is needed. This
 separate read-only job exports the selected commit and its complete reachable
