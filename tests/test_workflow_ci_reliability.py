@@ -4,6 +4,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -54,19 +55,19 @@ def _load_baseline_checker() -> ModuleType:
 def test_link_check_retries_and_verifies_a_pinned_binary() -> None:
     """Verify the pinned Lychee binary and keep accepted status codes narrowly scoped."""
     install_step = _named_step(
-        "link-check.yml", "link-check", "Install verified Lychee nightly release"
+        "link-check.yml", "link-check", "Install verified Lychee stable release"
     )
     environment = install_step["env"]
     assert isinstance(environment, dict)
     assert environment["LYCHEE_SHA256"] == (
-        "320b6cd1e624d3d421fe3481b39427689e20b6ad65a2e3171fa0b7e19ac7a82e"
+        "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a"
     )
     script = install_step["run"]
     assert isinstance(script, str)
     assert "curl " in script
     assert "--retry 3 --retry-all-errors" in script
     assert "--connect-timeout 10 --max-time 35" in script
-    assert "api.github.com/repos/lycheeverse/lychee/releases/assets/744397476" in script
+    assert "api.github.com/repos/lycheeverse/lychee/releases/assets/409959156" in script
     assert '--header "Authorization: Bearer $GITHUB_TOKEN"' in script
     assert "sha256sum --check" in script
     assert 'echo "$RUNNER_TEMP/lychee-bin" >> "$GITHUB_PATH"' in script
@@ -240,6 +241,174 @@ def test_homeassistant_test_dependencies_match_the_official_plugin() -> None:
     assert locked_versions["homeassistant"] == "2026.11.0"
     assert locked_versions["pytest-homeassistant"] == "2026.11.0"
     assert "pytest-homeassistant-custom-component" not in locked_versions
+
+
+def test_latest_homeassistant_validation_is_blocking_and_isolated() -> None:
+    """Preserve the locked suite and require real latest-release test evidence."""
+    workflow = _read_workflow("ci.yaml")
+    assert workflow[True]["schedule"]
+    jobs = workflow["jobs"]
+    latest = jobs["latest-home-assistant"]
+    assert latest.get("continue-on-error", False) is False
+    assert "if" not in latest
+    assert latest["permissions"] == {"contents": "read"}
+    locked = jobs["run"]
+    assert locked["needs"] == "latest-home-assistant"
+    assert "!cancelled()" in locked["if"]
+    gate = _named_step("ci.yaml", "run", "Require latest-release validation")
+    assert "!matrix.experimental" in gate["if"]
+    assert "needs.latest-home-assistant.result != 'success'" in gate["if"]
+    assert (
+        subprocess.run(
+            ["bash", "-c", gate["run"]], capture_output=True, timeout=5, check=False
+        ).returncode
+        == 1
+    )
+
+    checkout = _named_step("ci.yaml", "latest-home-assistant", "Checkout candidate")
+    assert "github.event.pull_request.head.sha" in checkout["with"]["ref"]
+    assert "|| github.sha" in checkout["with"]["ref"]
+    assert checkout["with"]["persist-credentials"] is False
+    resolve = _named_step(
+        "ci.yaml", "latest-home-assistant", "Resolve isolated latest-release lock"
+    )
+    command = resolve["run"]
+    assert 'project="$RUNNER_TEMP/latest-ha"' in command
+    assert 'cp pyproject.toml poetry.lock "$project/"' in command
+    assert 'cd "$project"' in command
+    assert "poetry add --group dev --lock" in command
+    assert '"homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"' in command
+    assert "poetry check --lock" in command
+    assert "homeassistant/package_constraints.txt?ref=$HA_VERSION" in command
+    assert "--anyio-pin" in command
+    assert '"$anyio_pin"' in command
+    assert "git diff --exit-code HEAD -- pyproject.toml poetry.lock" in command
+
+
+def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
+    """Verify release discovery, installation, test execution and evidence."""
+    job = "latest-home-assistant"
+    discover = _named_step("ci.yaml", job, "Resolve latest stable Core release")
+    assert "repos/home-assistant/core/releases/latest" in discover["run"]
+    assert "latest_homeassistant.py" in discover["run"]
+    install = _named_step(
+        "ci.yaml", job, "Install isolated latest-release dependencies"
+    )
+    assert "poetry sync --with dev --no-root" in install["run"]
+    assert "poetry run python -m pip check" in install["run"]
+    verify = _named_step("ci.yaml", job, "Verify latest-release environment")
+    assert "version(package) != expected" in verify["run"]
+    assert "actual_anyio != expected_anyio" in verify["run"]
+    assert "anyio-pin.txt" in verify["run"]
+    assert "import_module('homeassistant.core')" in verify["run"]
+    assert "import_module('pytest_homeassistant')" in verify["run"]
+    test = _named_step("ci.yaml", job, "Test latest stable Home Assistant")
+    assert '.venv/bin/python" -m pytest tests -ra' in test["run"]
+    assert "-W error::RuntimeWarning" in test["run"]
+    assert "-W error::pytest.PytestUnraisableExceptionWarning" in test["run"]
+    assert "--junitxml=" in test["run"]
+    recheck = _named_step("ci.yaml", job, "Verify release is still current")
+    assert "repos/home-assistant/core/releases/latest" in recheck["run"]
+    assert '--expected "$HA_VERSION"' in recheck["run"]
+    evidence = _named_step("ci.yaml", job, "Upload latest-release validation evidence")
+    for filename in (
+        "poetry.lock",
+        "pytest-results.xml",
+        "candidate-sha.txt",
+        "core-package-constraints.txt",
+        "anyio-pin.txt",
+    ):
+        assert filename in evidence["with"]["path"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected", "accepted"),
+    [
+        ({"tag_name": "2026.12.2", "draft": False, "prerelease": False}, None, True),
+        (
+            {"tag_name": "2026.12.2", "draft": False, "prerelease": False},
+            "2026.12.2",
+            True,
+        ),
+        (
+            {"tag_name": "2026.12.3", "draft": False, "prerelease": False},
+            "2026.12.2",
+            False,
+        ),
+        ({"tag_name": "2026.12.2", "draft": True, "prerelease": False}, None, False),
+        ({"tag_name": "2026.12.2b1", "draft": False, "prerelease": True}, None, False),
+        (
+            {"tag_name": "2026.12.2rc1", "draft": False, "prerelease": False},
+            None,
+            False,
+        ),
+        (
+            {"tag_name": "2026.12.2\nversion=bad", "draft": False, "prerelease": False},
+            None,
+            False,
+        ),
+        ({"tag_name": "2026.12.2", "prerelease": False}, None, False),
+        ({"tag_name": "2026.13.2", "draft": False, "prerelease": False}, None, False),
+        ({"message": "API rate limit exceeded"}, None, False),
+        ([], None, False),
+    ],
+)
+def test_latest_homeassistant_release_parser(
+    payload: object, expected: str | None, accepted: bool
+) -> None:
+    """Execute the real release selector against stable and invalid metadata."""
+    script = ROOT / ".github" / "helpers" / "latest_homeassistant.py"
+    command = [sys.executable, str(script)]
+    if expected is not None:
+        command.extend(["--expected", expected])
+    result = subprocess.run(
+        command,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "2026.12.2\n"
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ("# Core constraints\nanyio==4.16.0\nh11==0.16.0\n", "anyio==4.16.0"),
+        ("anyio==4.15.1\n", "anyio==4.15.1"),
+        ("# anyio==4.16.0\n", None),
+        ("anyio>=4.16.0\n", None),
+        ("anyio==4.16.0\nanyio==4.15.1\n", None),
+        ("anyio==4.16.0; python_version > '3.13'\n", None),
+        ("anyio==4.16.0 --extra-index-url https://example.invalid\n", None),
+        ("anyio==4.16.0rc1\n", None),
+    ],
+)
+def test_latest_homeassistant_anyio_constraint(
+    constraints: str, expected: str | None
+) -> None:
+    """Use only the exact official stable AnyIO constraint, failing closed."""
+    script = ROOT / ".github" / "helpers" / "latest_homeassistant.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--anyio-pin"],
+        input=constraints,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{expected}\n"
 
 
 def test_flake8_parser_recognizes_diagnostics() -> None:

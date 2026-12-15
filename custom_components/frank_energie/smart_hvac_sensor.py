@@ -346,7 +346,7 @@ def _async_sync_equipment(
                 model=device.model,
                 entry_type=None,
                 via_device_id=service_device_id,
-            ),
+            ).as_dict(),
         )
         if previous_device is None or registered_device is None:
             sensors.extend(

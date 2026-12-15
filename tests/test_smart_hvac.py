@@ -674,7 +674,7 @@ async def test_hvac_existing_sensors_move_to_equipment_device(
     device_registry = dr.async_get(hass)
     service_info = service_device_info(entry_id, SERVICE_NAME_SMART_HVAC)
     service = device_registry.async_get_or_create(
-        config_entry_id=entry_id, **service_info
+        config_entry_id=entry_id, **service_info.as_dict()
     )
     registry = er.async_get(hass)
     fingerprint = sha256(f"{entry_id}:fixture-device".encode()).hexdigest()

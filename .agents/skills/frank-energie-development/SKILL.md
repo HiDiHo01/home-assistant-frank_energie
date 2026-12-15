@@ -31,6 +31,14 @@ This skill is a task workflow, not a replacement for repository policy.
 
 For external download changes, follow the [CI transport security policy](../../../AGENTS.md#external-ci-download-transport-security) and run `tests/test_workflow_link_security.py` with curl, OpenSSL and Bash available. Keep loopback fixtures separate from live credentials; validate the real Link Check job and scanner finding on the final candidate.
 
+For Lychee, pin a stable release asset ID and its published SHA-256 rather than
+an asset from the rotating nightly release. Verify both values against the
+upstream release and asset APIs before changing the workflow and the two
+workflow regression tests. A nightly asset may be deleted when a new build is
+published, causing an HTTP 404 before any documentation links are checked.
+Keep HTTPS-only transport, credential isolation and hash-before-extraction
+checks intact.
+
 ## Network-limited development
 
 When local Git or dependency downloads fail, use the existing **Flake8 and
@@ -145,6 +153,10 @@ The fixes and regressions in [PR #454](https://github.com/HiDiHo01/home-assistan
 6. **Review and report:** Check the final diff for backwards compatibility, unrelated edits, security leaks, unused code, and behavior changes. Summarize what changed, why, executed checks, results, and remaining limitations.
 
 ## Validation commands
+
+Apply the mandatory no-deprecated-APIs rule in [AGENTS.md](../../../AGENTS.md) to all changed code and tests. Migrate confirmed deprecated calls, including compatibility fallbacks, and preserve regression coverage. Inspect both suites' warning summaries and logs; unresolved repository-owned deprecations block completion and merge readiness. Track third-party deprecations separately without suppressing them.
+
+Apply the [mandatory latest-stable Home Assistant validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). Verify the newest stable Core release, run the full suite with its matching test plugin on the final candidate, and retain the existing locked checks. Use the existing `Latest stable Home Assistant` CI job and inspect its generated lock, version evidence, warning summary and JUnit report. Check that the existing locked job still executes and propagates any latest-release failure. Do not declare merge readiness if this validation is unavailable.
 
 Run the checks relevant to the change from the repository root, using the repository's configured environments and versions. Do not present a missing tool or unexecuted check as passing.
 

@@ -177,10 +177,10 @@ async def test_fault_state_on_home_assistant_platform(hass: HomeAssistant) -> No
         assert initial_state.state == "plugged_in_fault"
     assert charger_sensor.unique_id == f"{DOMAIN}_charger-test_power_delivery_state"
     assert vehicle_sensor.unique_id == f"{DOMAIN}_vehicle-test_power_delivery_state"
-    assert charger_sensor.device_info["identifiers"] == inventory_device_identifiers(
+    assert charger_sensor.device_info.identifiers == inventory_device_identifiers(
         entry.entry_id, "charger", "charger-test"
     )
-    assert vehicle_sensor.device_info["identifiers"] == inventory_device_identifiers(
+    assert vehicle_sensor.device_info.identifiers == inventory_device_identifiers(
         entry.entry_id, "vehicle", "vehicle-test"
     )
     for status, expected in (

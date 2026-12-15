@@ -222,7 +222,7 @@ async def test_vehicle_weekday_departure_translations(
             vehicle_index=0,
         )
         assert sensor.unique_id == f"{DOMAIN}_fixture-vehicle_{key}"
-        assert sensor.device_info["identifiers"] == inventory_device_identifiers(
+        assert sensor.device_info.identifiers == inventory_device_identifiers(
             "test_entry_id", "vehicle", "fixture-vehicle"
         )
 
