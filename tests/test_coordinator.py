@@ -67,6 +67,7 @@ from python_frank_energie.exceptions import (
     FrankEnergieException,
     NetworkError,
     RateLimitException,
+    RefreshTokenInvalidException,
     RequestException,
 )
 from python_frank_energie.models import (
@@ -1053,6 +1054,102 @@ async def test_fetch_contract_price_resolution_state_skips_when_unauthenticated_
     result = await coordinator._fetch_contract_price_resolution_state(None)
     assert result is None
     mock_frank_energie.contract_price_resolution_state.assert_not_called()
+
+
+async def test_cancel_price_sources_before_start(
+    coordinator: FrankEnergieCoordinator,
+) -> None:
+    """Cancel an eagerly started refresh before either source task runs."""
+    day = date(2026, 7, 20)
+    loop = asyncio.get_running_loop()
+    previous_factory = loop.get_task_factory()
+    with (
+        patch.object(
+            coordinator,
+            "_fetch_public_prices_for_range",
+            wraps=coordinator._fetch_public_prices_for_range,
+        ) as public_fetch,
+        patch.object(
+            coordinator,
+            "_fetch_user_prices_for_range",
+            wraps=coordinator._fetch_user_prices_for_range,
+        ) as user_fetch,
+    ):
+        # Start the parent eagerly, but deliberately queue its child tasks.
+        loop.set_task_factory(None)
+        try:
+            refresh = asyncio.create_task(
+                coordinator._fetch_price_sources(day, day, "NL"), eager_start=True
+            )
+            refresh.cancel()
+        finally:
+            loop.set_task_factory(previous_factory)
+
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+        public_fetch.assert_not_called()
+        user_fetch.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [AuthRequiredException, RefreshTokenInvalidException])
+@pytest.mark.parametrize(
+    ("failing_resource", "pending_resource"),
+    [("prices", "user_prices"), ("user_prices", "prices")],
+)
+async def test_auth_failure_cancels_pending_price_source(
+    coordinator: FrankEnergieCoordinator,
+    mock_frank_energie: AsyncMock,
+    error: type[Exception],
+    failing_resource: str,
+    pending_resource: str,
+) -> None:
+    """Propagate the original auth error only after the sibling has stopped."""
+    mock_frank_energie.is_authenticated = True
+    coordinator._user_country = "NL"
+    day = date(2026, 7, 20)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def pending(*args: object, **kwargs: object) -> None:
+        """Hold an actual provider-boundary call until cancelled or released."""
+        entered.set()
+        try:
+            async with asyncio.timeout(5):
+                await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        finally:
+            finished.set()
+
+    auth_error = error("fixture authentication failure")
+
+    async def fail(*args: object, **kwargs: object) -> None:
+        """Fail authentication only when the sibling request is in flight."""
+        async with asyncio.timeout(5):
+            await entered.wait()
+        raise auth_error
+
+    getattr(mock_frank_energie, pending_resource).side_effect = pending
+    getattr(mock_frank_energie, failing_resource).side_effect = fail
+
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "time", freezegun_api.real_monotonic):
+        try:
+            async with asyncio.timeout(5):
+                with pytest.raises(error) as failure:
+                    await coordinator._fetch_price_sources(day, day, "NL")
+            assert failure.value is auth_error
+            assert cancelled.is_set()
+            assert finished.is_set()
+        finally:
+            release.set()
+            if entered.is_set():
+                async with asyncio.timeout(5):
+                    await finished.wait()
 
 
 @pytest.mark.asyncio
