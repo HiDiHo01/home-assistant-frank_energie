@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -379,6 +380,151 @@ def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
         "anyio-pin.txt",
     ):
         assert filename in evidence["with"]["path"]
+
+
+def _run_latest_ha_step(
+    name: str,
+    root: Path,
+    runner_temp: Path,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Execute the actual latest-release workflow step in an isolated harness."""
+    step = _named_step("ci.yaml", "latest-home-assistant", name)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step["run"])],
+        cwd=root,
+        env={
+            "PATH": os.defpath,
+            "RUNNER_TEMP": str(runner_temp),
+            **(extra_env or {}),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
+def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> None:
+    """Execute the resolver with local Git and offline dependency tooling."""
+    root = tmp_path / "source repo"
+    runner_temp = tmp_path / "runner temp"
+    tools_dir = tmp_path / "tools"
+    root.mkdir()
+    runner_temp.mkdir()
+    tools_dir.mkdir()
+    for name in ("pyproject.toml", "poetry.lock"):
+        (root / name).write_text("unchanged minimum", encoding="utf-8")
+    helper = Path(".github/helpers/latest_homeassistant.py")
+    (root / helper).parent.mkdir(parents=True)
+    (root / helper).write_bytes((ROOT / helper).read_bytes())
+
+    commands = [
+        ["init", "-b", "main"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        ["rev-parse", "HEAD"],
+    ]
+    for command in commands:
+        git_result = subprocess.run(
+            ["git", *command],
+            cwd=root,
+            env={"PATH": os.defpath},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    candidate_sha = git_result.stdout.strip()
+
+    (tools_dir / "python").symlink_to(sys.executable)
+    gh = tools_dir / "gh"
+    gh.write_text("#!/bin/bash\nprintf 'anyio==4.16.0\\n'\n", encoding="utf-8")
+    gh.chmod(0o755)
+    poetry = tools_dir / "poetry"
+    poetry.write_text(
+        "#!/bin/bash\n"
+        'test -z "${GH_TOKEN+x}" || exit 91\n'
+        'printf "%s\\n" "$PWD|$*" >> "$POETRY_LOG"\n',
+        encoding="utf-8",
+    )
+    poetry.chmod(0o755)
+    poetry_log = tmp_path / "poetry.log"
+    result = _run_latest_ha_step(
+        "Resolve isolated latest-release lock",
+        root,
+        runner_temp,
+        {
+            "PATH": f"{tools_dir}{os.pathsep}{os.defpath}",
+            "GH_TOKEN": "synthetic-token",
+            "HA_VERSION": "2026.12.2",
+            "CANDIDATE_SHA": candidate_sha,
+            "POETRY_LOG": str(poetry_log),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    project = runner_temp / "latest-ha"
+    for name in ("pyproject.toml", "poetry.lock"):
+        assert (project / name).read_text(encoding="utf-8") == "unchanged minimum"
+        assert (root / name).read_text(encoding="utf-8") == "unchanged minimum"
+    assert (project / "candidate-sha.txt").read_text().strip() == candidate_sha
+    assert (project / "home-assistant-version.txt").read_text().strip() == "2026.12.2"
+    assert (project / "anyio-pin.txt").read_text().strip() == "anyio==4.16.0"
+    assert poetry_log.read_text(encoding="utf-8").splitlines() == [
+        f"{project}|env use python",
+        f"{project}|add --group dev --lock homeassistant==2026.12.2 "
+        "pytest-homeassistant==2026.12.2 anyio==4.16.0",
+        f"{project}|check --lock",
+    ]
+
+
+@pytest.mark.parametrize(
+    "pytest_status", [0, 19, None], ids=["passes", "fails", "missing-python"]
+)
+def test_latest_homeassistant_runs_staged_python_and_propagates_failure(
+    tmp_path: Path, pytest_status: int | None
+) -> None:
+    """Execute the real pytest step with a stub interpreter and verify its exit."""
+    root = tmp_path / "source repo"
+    runner_temp = tmp_path / "runner temp"
+    root.mkdir()
+    project = runner_temp / "latest-ha"
+    interpreter = project / ".venv/bin/python"
+    if pytest_status is not None:
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_text(
+            f'#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\nexit {pytest_status}\n',
+            encoding="utf-8",
+        )
+        interpreter.chmod(0o755)
+    result = _run_latest_ha_step("Test latest stable Home Assistant", root, runner_temp)
+    if pytest_status is None:
+        assert result.returncode == 127
+        assert str(interpreter) in result.stderr
+        return
+    assert result.returncode == pytest_status, result.stderr
+    assert result.stdout.splitlines() == [
+        str(root),
+        "-m",
+        "pytest",
+        "tests",
+        "-ra",
+        "-W",
+        "error::RuntimeWarning",
+        "-W",
+        "error::pytest.PytestUnraisableExceptionWarning",
+        f"--junitxml={project}/pytest-results.xml",
+    ]
 
 
 @pytest.mark.parametrize(
