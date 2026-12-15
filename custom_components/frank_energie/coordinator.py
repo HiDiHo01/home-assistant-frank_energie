@@ -2575,11 +2575,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     @staticmethod
     async def _price_source_or_throttle(
-        source: Awaitable[MarketPrices | None],
+        source: Callable[[], Awaitable[MarketPrices | None]],
     ) -> tuple[MarketPrices | None, RateLimitException | None]:
-        """Capture only a resource throttle without discarding the other source."""
+        """Create the source coroutine inside its task and capture throttles only."""
         try:
-            return await source, None
+            return await source(), None
         except RateLimitException as error:
             return None, error
 
@@ -2597,15 +2597,31 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     async def _fetch_price_sources(
         self, start_date: date, end_date: date, country_code: str
     ) -> tuple[MarketPrices | None, MarketPrices | None]:
-        """Fetch both price sources independently and preserve useful results."""
-        public_result, user_result = await asyncio.gather(
-            self._price_source_or_throttle(
-                self._fetch_public_prices_for_range(start_date, end_date, country_code)
+        """Fetch independent price sources and drain both tasks on failure."""
+        tasks = (
+            asyncio.create_task(
+                self._price_source_or_throttle(
+                    lambda: self._fetch_public_prices_for_range(
+                        start_date, end_date, country_code
+                    )
+                )
             ),
-            self._price_source_or_throttle(
-                self._fetch_user_prices_for_range(start_date, end_date, country_code)
+            asyncio.create_task(
+                self._price_source_or_throttle(
+                    lambda: self._fetch_user_prices_for_range(
+                        start_date, end_date, country_code
+                    )
+                )
             ),
         )
+        try:
+            public_result, user_result = await asyncio.gather(*tasks)
+        finally:
+            # gather does not cancel a sibling when one source raises.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         public_prices, public_error = public_result
         user_prices, user_error = user_result
         if not self._has_price_entries(public_prices) and not self._has_price_entries(

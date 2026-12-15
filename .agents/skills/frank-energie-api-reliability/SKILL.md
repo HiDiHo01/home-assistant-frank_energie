@@ -20,6 +20,21 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
 5. Verify cache aging and response ordering; a fallback must not be labeled live/current, and an old request must not overwrite newer data.
 6. For price-related fixes, verify hourly/quarter-hour resolution, PT15M/PT60M effective dates, negative prices, UTC versus Amsterdam local dates, and DST days.
 
+## Concurrent price-source cancellation (PR #516)
+
+- Pass a callable that creates the request coroutine only inside its owning
+  task. Passing an already-created coroutine into an async wrapper can leak
+  it if setup rollback cancels the wrapper before its first execution.
+- Own both price-source tasks explicitly. When a fatal exception or
+  cancellation interrupts their gather, cancel unfinished siblings and await
+  their completion before propagating the original exception. A throttle is
+  still handled per source; do not convert authentication failures into
+  empty prices or suppress runtime warnings.
+- Regress pre-start cancellation with an eager parent and queued children,
+  plus either source failing authentication while the other is in flight.
+  Inspect the actual pytest warning summary on the final head separately
+  from the pass count.
+
 ## Public tomorrow-price cache and partial-response lessons (issue #473 / PR #474)
 
 [Issue #473](https://github.com/HiDiHo01/home-assistant-frank_energie/issues/473) exposed a real failure after reloading: the disk cache contained **24 electricity and 24 gas periods for today**, but **0 electricity and 6 gas periods for tomorrow**. A same-day `last_fetch_tomorrow` was present; the integration incorrectly reported the tomorrow cache as fresh, and even a manual refresh skipped the API. One API call can legitimately produce a partially populated result: receiving gas is **not** evidence that electricity was also received.
