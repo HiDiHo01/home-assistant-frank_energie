@@ -33,13 +33,13 @@ jobs:
     if: ${{ !cancelled() }}
     permissions:
       contents: read
-    name: ${{ matrix.experimental && 'Python 3.15.2 upstream client smoke (experimental)' || 'Run flake8/pytest (Python 3.14.10)' }}
+    name: ${{ matrix.experimental && format('Python {0} upstream client smoke (experimental)', matrix.python-version) || 'Run flake8/pytest (Python 3.14.10)' }}
     # The locked Python 3.14 job and latest-release job are mandatory.
-    # GitHub reports failures in the Python 3.15 compatibility job without
+    # Experimental Python 3.15 and 3.16 failures remain visible without
     # blocking the stable Home Assistant test gate.
     continue-on-error: ${{ matrix.experimental }}
-    # Both Python 3.14.10 and 3.15.2 have verified Ubuntu 24.04 x64 builds.
-    # Keep the runner pinned to the verified platform for both versions.
+    # All three pinned interpreter builds are published for Ubuntu 24.04 x64.
+    # Keep the runner on that verified platform.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -48,7 +48,9 @@ jobs:
         include:
           - python-version: "3.14.10"
             experimental: false
-          - python-version: "3.15.2"
+          - python-version: "3.15.3"
+            experimental: true
+          - python-version: "3.16.0-alpha.2"
             experimental: true
 
     steps:
@@ -81,6 +83,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Python ${{ matrix.python-version }}
+        id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # @v6
         with:
           python-version: ${{ matrix.python-version }}
@@ -103,54 +106,28 @@ jobs:
         if: ${{ !matrix.experimental }}
         run: poetry check --lock
 
-      - name: Install Python 3.15 upstream client for offline smoke tests
+      - name: Run experimental interpreter and syntax smoke tests
         if: ${{ matrix.experimental }}
-        id: smoke_install
-        timeout-minutes: 5
+        id: syntax
+        env:
+          EXPECTED_PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          client_requirement=$(python - <<'PY'
-          """Read the exact upstream client requirement from the integration."""
-          import json
-          from pathlib import Path
+          python -S -W error::DeprecationWarning -W error::SyntaxWarning \
+            -W error::RuntimeWarning .github/helpers/test_python_smoke.py PythonSyntaxSmokeTests -v
 
-          manifest = json.loads(
-              Path("custom_components/frank_energie/manifest.json").read_text(encoding="utf-8")
-          )
-          requirements = [
-              value
-              for value in manifest["requirements"]
-              if value.partition(" @ ")[0] == "python-frank-energie"
-              or value.startswith("python-frank-energie==")
-          ]
-          if len(requirements) != 1:
-              raise SystemExit("Expected exactly one python-frank-energie requirement.")
-          print(requirements[0])
-          PY
-          )
-          # The SDK source tag is pinned by commit while its PyPI publish is
-          # repaired. Build the pure-Python client without resolving dependencies,
-          # then require binary wheels for its declared runtime dependencies.
-          python -m pip install --no-deps "$client_requirement"
-          python - <<'PY'
-          """Write the installed client dependencies for wheel-only resolution."""
-          from importlib.metadata import requires
-          from pathlib import Path
-
-          client_dependencies = requires("python-frank-energie") or []
-          Path("/tmp/python-frank-energie-requirements.txt").write_text(
-              "\n".join(client_dependencies) + "\n", encoding="utf-8"
-          )
-          PY
-          python -m pip install --only-binary=:all: \
-            --requirement /tmp/python-frank-energie-requirements.txt \
-            "python-dateutil>=2.9,<3" "packaging>=24.2,<27"
-          python -m pip check
+      - name: Install experimental wheel-audit tooling
+        if: ${{ !cancelled() && matrix.experimental && steps.python.outcome == 'success' }}
+        id: smoke_tooling
+        timeout-minutes: 5
+        run: python -m pip install --only-binary=:all: "packaging>=24.2,<27"
 
       - name: Diagnose experimental Python wheel availability
-        if: ${{ matrix.experimental }}
+        if: ${{ !cancelled() && matrix.experimental && steps.smoke_tooling.outcome == 'success' }}
+        id: wheel_audit
         run: |
           python - <<'PY'
           """Report locked packages without a wheel for the current runner."""
+          import sys
           import tomllib
           from pathlib import Path
 
@@ -186,13 +163,60 @@ jobs:
               for package_name in sorted(missing):
                   print(f"  {package_name}")
               print(
-                  "::warning title=Python 3.15 wheel availability::"
+                  f"::warning title=Python {sys.version.split()[0]} wheel availability::"
                   f"{len(missing)} locked packages lack a compatible wheel; "
                   "a source build would be required."
               )
           else:
               print("All applicable locked packages have compatible wheels.")
           PY
+
+      - name: Install experimental upstream client for offline smoke tests
+        if: ${{ !cancelled() && matrix.experimental && steps.python.outcome == 'success' }}
+        id: smoke_install
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          client_requirement=$(python - <<'PY'
+          """Read the exact upstream client requirement from the integration."""
+          import json
+          from pathlib import Path
+
+          manifest = json.loads(
+              Path("custom_components/frank_energie/manifest.json").read_text(encoding="utf-8")
+          )
+          requirements = [
+              value
+              for value in manifest["requirements"]
+              if value.partition(" @ ")[0] == "python-frank-energie"
+              or value.startswith("python-frank-energie==")
+          ]
+          if len(requirements) != 1:
+              raise SystemExit("Expected exactly one python-frank-energie requirement.")
+          print(requirements[0])
+          PY
+          )
+          # Released SDKs must use wheels. Preserve an explicitly pinned
+          # source requirement, if present, with binary runtime dependencies.
+          if [[ "$client_requirement" == python-frank-energie==* ]]; then
+            python -m pip install --only-binary=:all: --no-deps "$client_requirement"
+          else
+            python -m pip install --no-deps "$client_requirement"
+          fi
+          python - <<'PY'
+          """Write the installed client dependencies for wheel-only resolution."""
+          from importlib.metadata import requires
+          from pathlib import Path
+
+          client_dependencies = requires("python-frank-energie") or []
+          Path("/tmp/python-frank-energie-requirements.txt").write_text(
+              "\n".join(client_dependencies) + "\n", encoding="utf-8"
+          )
+          PY
+          python -m pip install --only-binary=:all: \
+            --requirement /tmp/python-frank-energie-requirements.txt \
+            "python-dateutil>=2.9,<3" "packaging>=24.2,<27"
+          python -m pip check
 
       - name: Install dependencies with Poetry
         if: ${{ !matrix.experimental }}
@@ -261,11 +285,12 @@ jobs:
           version: "0.15.18"
           args: "format --check --diff custom_components tests"
 
-      - name: Run Python 3.15 upstream client smoke tests
-        if: ${{ matrix.experimental }}
+      - name: Run experimental upstream client smoke tests
+        if: ${{ !cancelled() && matrix.experimental && steps.smoke_install.outcome == 'success' }}
         id: smoke
         run: |
-          python -m unittest discover -s .github/helpers -p test_python315_smoke.py -v
+          python -W error::DeprecationWarning -W error::SyntaxWarning \
+            -W error::RuntimeWarning .github/helpers/test_python_smoke.py PythonClientSmokeTests -v
 
       - name: Upload pytest report
         if: ${{ !cancelled() && !matrix.experimental && steps.pytest.outcome != 'skipped' }}
@@ -279,16 +304,23 @@ jobs:
       - name: Summarize experimental Python compatibility
         if: ${{ always() && matrix.experimental }}
         env:
+          EXPECTED_PYTHON_VERSION: ${{ matrix.python-version }}
+          PYTHON_OUTCOME: ${{ steps.python.outcome }}
+          SYNTAX_OUTCOME: ${{ steps.syntax.outcome }}
+          WHEEL_AUDIT_OUTCOME: ${{ steps.wheel_audit.outcome }}
           CLIENT_INSTALL_OUTCOME: ${{ steps.smoke_install.outcome }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
         run: |
           {
-            echo "### Python 3.15.2 (experimental; non-blocking)"
+            echo "### Python ${EXPECTED_PYTHON_VERSION} (experimental; non-blocking)"
+            echo "Interpreter installation: ${PYTHON_OUTCOME}"
+            echo "Independent interpreter and syntax smoke tests: ${SYNTAX_OUTCOME}"
+            echo "Locked dependency wheel audit: ${WHEEL_AUDIT_OUTCOME}"
             echo "Upstream client binary-wheel installation: ${CLIENT_INSTALL_OUTCOME}"
-            echo "Offline client/model and integration syntax smoke tests: ${SMOKE_OUTCOME}"
-            echo "Home Assistant dependencies and pytest: not run on Python 3.15."
-            echo "The wheel availability audit above lists blockers for the full Home Assistant environment."
-            echo "This job does not establish official Home Assistant Python 3.15 support."
+            echo "Offline SDK/model smoke tests: ${SMOKE_OUTCOME}"
+            echo "Home Assistant dependencies and pytest: not run on experimental Python."
+            echo "Missing compatible wheels are reported above; skipped SDK tests are not a pass."
+            echo "This job does not establish official Home Assistant compatibility."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require latest-release validation

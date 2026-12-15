@@ -169,7 +169,8 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["strategy"]["matrix"]["include"] == [
         {"python-version": "3.14.10", "experimental": False},
-        {"python-version": "3.15.2", "experimental": True},
+        {"python-version": "3.15.3", "experimental": True},
+        {"python-version": "3.16.0-alpha.2", "experimental": True},
     ]
     assert job["continue-on-error"] == "${{ matrix.experimental }}"
     assert job["strategy"]["fail-fast"] is False
@@ -181,7 +182,9 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     wheel_step = _named_step(
         "ci.yaml", "run", "Diagnose experimental Python wheel availability"
     )
-    assert wheel_step["if"] == "${{ matrix.experimental }}"
+    assert wheel_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.smoke_tooling.outcome == 'success' }}"
+    )
     assert "parse_wheel_filename" in str(wheel_step["run"])
     assert "sys_tags" in str(wheel_step["run"])
     install_step = _named_step("ci.yaml", "run", "Install dependencies with Poetry")
@@ -189,18 +192,23 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert install_step["timeout-minutes"] == 10
     assert "poetry sync --with dev --no-root" in str(install_step["run"])
     client_step = _named_step(
-        "ci.yaml", "run", "Install Python 3.15 upstream client for offline smoke tests"
+        "ci.yaml", "run", "Install experimental upstream client for offline smoke tests"
     )
-    assert client_step["if"] == "${{ matrix.experimental }}"
+    assert client_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.python.outcome == 'success' }}"
+    )
     assert "--only-binary=:all:" in str(client_step["run"])
     assert 'pip install --no-deps "$client_requirement"' in str(client_step["run"])
     assert "importlib.metadata import requires" in str(client_step["run"])
     assert "manifest.json" in str(client_step["run"])
     smoke_step = _named_step(
-        "ci.yaml", "run", "Run Python 3.15 upstream client smoke tests"
+        "ci.yaml", "run", "Run experimental upstream client smoke tests"
     )
-    assert smoke_step["if"] == "${{ matrix.experimental }}"
-    assert "test_python315_smoke.py" in str(smoke_step["run"])
+    assert smoke_step["if"] == (
+        "${{ !cancelled() && matrix.experimental && steps.smoke_install.outcome == 'success' }}"
+    )
+    assert "test_python_smoke.py" in str(smoke_step["run"])
+    assert "PythonClientSmokeTests" in str(smoke_step["run"])
     assert _named_step("ci.yaml", "run", "Test with pytest")["if"] == (
         "${{ !cancelled() && !matrix.experimental && steps.environment.outcome == 'success' }}"
     )
@@ -220,6 +228,58 @@ def test_ci_blocks_new_full_flake8_violations() -> None:
     assert "--select=E9,F63,F7,F82" in str(
         _named_step("ci.yaml", "run", "Lint with flake8")["run"]
     )
+
+
+def test_experimental_smoke_reports_independent_outcomes() -> None:
+    """Keep syntax and wheel diagnostics available before SDK installation."""
+    job = _read_workflow("ci.yaml")["jobs"]["run"]
+    names = [step["name"] for step in job["steps"]]
+    syntax_name = "Run experimental interpreter and syntax smoke tests"
+    audit_name = "Diagnose experimental Python wheel availability"
+    client_name = "Install experimental upstream client for offline smoke tests"
+    assert names.index(syntax_name) < names.index(audit_name)
+    assert names.index(audit_name) < names.index(client_name)
+
+    syntax = _named_step("ci.yaml", "run", syntax_name)
+    assert syntax["if"] == "${{ matrix.experimental }}"
+    assert syntax["env"]["EXPECTED_PYTHON_VERSION"] == "${{ matrix.python-version }}"
+    assert "PythonSyntaxSmokeTests" in syntax["run"]
+    assert "-W error::DeprecationWarning" in syntax["run"]
+
+    client = _named_step("ci.yaml", "run", client_name)
+    assert '--only-binary=:all: --no-deps "$client_requirement"' in client["run"]
+    smoke = _named_step(
+        "ci.yaml", "run", "Run experimental upstream client smoke tests"
+    )
+    assert "-W error::DeprecationWarning" in smoke["run"]
+    summary = _named_step(
+        "ci.yaml", "run", "Summarize experimental Python compatibility"
+    )
+    assert summary["env"]["SYNTAX_OUTCOME"] == "${{ steps.syntax.outcome }}"
+    assert summary["env"]["WHEEL_AUDIT_OUTCOME"] == "${{ steps.wheel_audit.outcome }}"
+    assert "skipped SDK tests are not a pass" in summary["run"]
+
+
+def test_experimental_syntax_smoke_runs_without_site_packages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Execute the actual syntax suite without loading installed SDK or HA."""
+    script = ROOT / ".github" / "helpers" / "test_python_smoke.py"
+    command = [sys.executable, "-S", str(script), "PythonSyntaxSmokeTests", "-v"]
+    actual = ".".join(str(part) for part in sys.version_info[:3])
+    monkeypatch.setenv("EXPECTED_PYTHON_VERSION", actual)
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Ran 2 tests" in result.stderr
+
+    monkeypatch.setenv("EXPECTED_PYTHON_VERSION", "0.0.0")
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr
 
 
 def test_homeassistant_test_dependencies_match_the_official_plugin() -> None:

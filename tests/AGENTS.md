@@ -19,9 +19,11 @@ unavailable instructions rather than inventing exceptions.
 - Use the official `pytest-homeassistant` plugin matching Home Assistant
   Core. Keep asyncio auto mode and function-scoped fixture loops. Never
   co-install the obsolete custom-component plugin.
-- The experimental Python 3.15 client smoke job is not a full Home Assistant
-  test environment. Do not present its result as equivalent to the required
-  Home Assistant suite.
+- The experimental Python 3.15 and 3.16 client smoke jobs are not full Home
+  Assistant test environments. Run shared interpreter/syntax tests before
+  attempting SDK installation; audit wheel availability separately. Report
+  actual setup and smoke outcomes per interpreter; do not present missing
+  wheels, skipped tests or a green smoke result as full HA compatibility.
 - Inspect [conftest.py](conftest.py) and [utils.py](utils.py) before creating
   fixtures. Reuse `frank_energie_setup`, `MockConfigEntry`,
   `ResponseMocks`, and the existing provider mock fixtures where suitable.
