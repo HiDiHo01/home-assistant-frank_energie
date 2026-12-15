@@ -63,8 +63,8 @@ def test_battery_mode_select_properties(mock_coordinator, mock_config_entry):
         next(d for d in SELECT_DESCRIPTIONS if d.key == "battery_mode"),
     )
     assert entity.current_option == "self_consumption_mix"
-    assert entity.device_info["manufacturer"] == "Sessy"
-    assert entity.device_info["model"] == "Smart Battery"
+    assert entity.device_info.manufacturer == "Sessy"
+    assert entity.device_info.model == "Smart Battery"
 
 
 @pytest.mark.asyncio

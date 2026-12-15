@@ -507,7 +507,7 @@ async def test_existing_refresh_button_moves_to_gas_device(
     devices = dr.async_get(hass)
     previous_device = devices.async_get_or_create(
         config_entry_id=entry.entry_id,
-        **service_device_info(entry.entry_id, SERVICE_NAME_PRICES),
+        **service_device_info(entry.entry_id, SERVICE_NAME_PRICES).as_dict(),
     )
     registry = er.async_get(hass)
     previous_button = registry.async_get_or_create(

@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant, ServiceResponse
 from homeassistant.components.automation.config import async_validate_config_item
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.service import async_get_all_descriptions
 from homeassistant.helpers.template import Template
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -133,6 +134,34 @@ def test_period_entities_and_attributes(
         else:
             assert entities[key].native_value == pytest.approx(amount)
             assert attributes[attribute] == pytest.approx(amount)
+
+
+def test_session_sensor_device_info_preserves_metadata() -> None:
+    """Preserve existing battery and aggregate identities with native DeviceInfo."""
+    coordinator = MagicMock()
+    coordinator.config_entry.entry_id = "fixture-entry"
+    description = BATTERY_SESSION_SENSOR_DESCRIPTIONS[0]
+    battery = FrankEnergieBatterySessionSensor(coordinator, description, _BATTERY)
+    total = FrankEnergieBatterySessionSensor(coordinator, description, is_total=True)
+    missing = FrankEnergieBatterySessionSensor(coordinator, description)
+    battery_info = battery.device_info
+    total_info = total.device_info
+
+    assert isinstance(battery_info, DeviceInfo)
+    assert battery_info.as_dict() == {
+        "identifiers": {(DOMAIN, _BATTERY)},
+        "name": f"Smart Battery {_BATTERY}",
+        "manufacturer": "Frank Energie",
+        "model": "SmartBattery",
+    }
+    assert isinstance(total_info, DeviceInfo)
+    assert total_info.as_dict() == {
+        "identifiers": {(DOMAIN, f"fixture-entry_{description.service_name}")},
+        "name": f"Frank Energie - {description.service_name}",
+    }
+    assert missing.device_info is None
+    assert battery.unique_id == f"{_BATTERY}_{description.key}"
+    assert total.unique_id == description.key
 
 
 async def _load_entry(

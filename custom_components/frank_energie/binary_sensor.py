@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -23,7 +22,6 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -581,12 +579,6 @@ class FrankEnergieBinarySensor(
         )
 
 
-_HAS_VIA_DEVICE_ID = (
-    "via_device_id"
-    in inspect.signature(dr.DeviceRegistry.async_get_or_create).parameters
-)
-
-
 def _strict_bool(value: object) -> bool | None:
     """Return only confirmed provider boolean values, never a truthy fallback."""
     return value if isinstance(value, bool) else None
@@ -722,13 +714,7 @@ class EnodeChargerBinarySensor(
             name=f"{brand} {model}".strip() or f"Charger {self._charger_id}",
         )
         if via_device_id:
-            if _HAS_VIA_DEVICE_ID:
-                self._attr_device_info["via_device_id"] = via_device_id
-            else:
-                self._attr_device_info["via_device"] = (
-                    DOMAIN,
-                    f"{coordinator.config_entry.entry_id}_{SERVICE_NAME_ENODE_CHARGERS}",
-                )
+            self._attr_device_info.via_device_id = via_device_id
 
     def _current_charger(self) -> EnodeCharger | None:
         """Find this charger in the latest charger inventory by its stable ID."""

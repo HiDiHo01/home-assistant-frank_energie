@@ -360,6 +360,6 @@ def register_service_device(
         config_entry_id=entry.entry_id,
         **service_device_info(
             entry.entry_id, service_name, configuration_url=configuration_url
-        ),
+        ).as_dict(),
     )
     return device.id

@@ -40,8 +40,8 @@ def test_vehicle_deadline_properties(
         mock_coordinator, mock_config_entry, vehicle_id
     )
     assert entity.native_value == test_dt
-    assert entity.device_info["manufacturer"] == "Audi"
-    assert entity.device_info["model"] == "e-tron"
+    assert entity.device_info.manufacturer == "Audi"
+    assert entity.device_info.model == "e-tron"
 
 
 @pytest.mark.asyncio
@@ -104,8 +104,8 @@ def test_charger_deadline_properties(
         mock_coordinator, mock_config_entry, charger_id
     )
     assert entity.native_value == test_dt
-    assert entity.device_info["manufacturer"] == "Wallbox"
-    assert entity.device_info["model"] == "Copper"
+    assert entity.device_info.manufacturer == "Wallbox"
+    assert entity.device_info.model == "Copper"
 
 
 @pytest.mark.asyncio
