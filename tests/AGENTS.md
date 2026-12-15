@@ -107,6 +107,11 @@ ruff format --check --diff custom_components tests
 ```
 
 Run focused tests first, then the full suite and applicable CI checks.
+Apply the mandatory latest-stable Home Assistant validation rule in the parent
+[AGENTS.md](../AGENTS.md#reproducible-home-assistant-test-environment).
+An older locked suite is insufficient: use an additional isolated environment
+with the verified latest stable Core and matching test plugin when necessary.
+Report that environment's exact version, candidate SHA and results separately.
 Install Ruff at the repository's configured version in the development
 environment if it is not already available. For workflow tests, ensure
 Node.js 24 is available. Report exact commit, Python/Core/plugin versions,

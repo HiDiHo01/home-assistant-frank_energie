@@ -154,6 +154,8 @@ The fixes and regressions in [PR #454](https://github.com/HiDiHo01/home-assistan
 
 ## Validation commands
 
+Apply the [mandatory latest-stable Home Assistant validation rule](../../../AGENTS.md#reproducible-home-assistant-test-environment). Verify the newest stable Core release, run the full suite with its matching test plugin on the final candidate, and retain the existing locked checks. Record separate evidence if an additional environment is required. Do not declare merge readiness if this validation is unavailable.
+
 Run the checks relevant to the change from the repository root, using the repository's configured environments and versions. Do not present a missing tool or unexecuted check as passing.
 
 ```bash
