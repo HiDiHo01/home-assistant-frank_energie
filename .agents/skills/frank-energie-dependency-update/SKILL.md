@@ -21,6 +21,27 @@ The integration depends on the separately maintained [python-frank-energie libra
 6. Validate against the configured Python/Home Assistant CI matrix; include focused regression tests, the full pytest suite when feasible, Ruff/Flake8, HACS/hassfest, and dependency consistency checks as applicable.
 7. Inspect the final diff for accidental dependency upgrades, new permissions, changes to public behavior, and secrets.
 
+## Transitive Home Assistant warning remediation
+
+- Trace dependency ownership using the actual resolved lock and installed CI
+  versions. The archived `backoff` 2.2.1 is required by Core's
+  `aiogithubapi` 26.0.0, not the Frank Energie SDK. Track
+  [aiogithubapi #535](https://github.com/ludeeus/aiogithubapi/issues/535),
+  [#536](https://github.com/ludeeus/aiogithubapi/pull/536) and
+  [#539](https://github.com/ludeeus/aiogithubapi/pull/539). Do not co-install
+  `backoff` and `python-backoff` or override Core's dependency pins.
+- The latest-release CI resolver must read the tagged Core
+  `homeassistant/package_constraints.txt` for AnyIO's exact stable pin and
+  verify the installed version. Core 2026.12.2 pins 4.16.0; the older
+  integration lock retained 4.14.2, whose pytest plugin uses the deprecated
+  `CallSpec2` import ([AnyIO #1271](https://github.com/agronholm/anyio/issues/1271)).
+  The isolated lock and official constraints are evidence artifacts; do not
+  modify the committed minimum-version lock as a side effect.
+- Home Assistant HTTP application inheritance and string-key warnings
+  originate in Core. Track compatible upstream fixes; do not patch installed
+  packages, downgrade pinned dependencies, replace real HTTP fixtures, or
+  suppress warnings to hide them.
+
 ## Documentation-only dependencies
 
 For the isolated Zensical/Pages build, follow the documentation dependency-locking policy in `AGENTS.md` and the pinned regeneration procedure in [the developer guide](../../../docs/developer.md#documentation-dependency-lock). Do not modify the runtime manifest or Poetry lock for a documentation-only change. Run the workflow regressions and actual hash-enforced installation and rejection checks; verify the combined Pages build and scanner result on the final candidate.

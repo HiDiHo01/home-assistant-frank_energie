@@ -356,6 +356,7 @@ jobs:
         id: resolve
         timeout-minutes: 10
         env:
+          GH_TOKEN: ${{ github.token }}
           HA_VERSION: ${{ steps.release.outputs.version }}
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -366,11 +367,20 @@ jobs:
           cp pyproject.toml poetry.lock "$project/"
           printf '%s\n' "$CANDIDATE_SHA" > "$project/candidate-sha.txt"
           printf '%s\n' "$HA_VERSION" > "$project/home-assistant-version.txt"
+          # Honor Core's published AnyIO constraint, which is not an exact
+          # wheel dependency and may otherwise be retained from the old lock.
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/home-assistant/core/contents/homeassistant/package_constraints.txt?ref=$HA_VERSION" \
+            > "$project/core-package-constraints.txt"
+          unset GH_TOKEN
+          anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
+            < "$project/core-package-constraints.txt")
+          printf '%s\n' "$anyio_pin" > "$project/anyio-pin.txt"
           (
             cd "$project"
             poetry env use python
             poetry add --group dev --lock \
-              "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"
+              "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
             poetry check --lock
           )
           git diff --exit-code HEAD -- pyproject.toml poetry.lock
@@ -388,11 +398,12 @@ jobs:
           HA_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/latest-ha/.venv/bin/python" - "$HA_VERSION" <<'PY' | tee "$RUNNER_TEMP/latest-ha/environment.txt"
+          "$RUNNER_TEMP/latest-ha/.venv/bin/python" - "$HA_VERSION" "$RUNNER_TEMP/latest-ha/anyio-pin.txt" <<'PY' | tee "$RUNNER_TEMP/latest-ha/environment.txt"
           """Verify installed Core, test plugin, SDK, and supported interpreter."""
           import sys
           from importlib import import_module
           from importlib.metadata import version
+          from pathlib import Path
 
           if sys.version_info[:3] != (3, 14, 10):
               raise SystemExit('Home Assistant CI requires Python 3.14.10.')
@@ -400,10 +411,14 @@ jobs:
           for package in ('homeassistant', 'pytest-homeassistant'):
               if version(package) != expected:
                   raise SystemExit(f'{package} must be {expected}, got {version(package)}.')
+          expected_anyio = Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+          actual_anyio = f"anyio=={version('anyio')}"
+          if actual_anyio != expected_anyio:
+              raise SystemExit(f'Expected Core constraint {expected_anyio}, got {actual_anyio}.')
           import_module('homeassistant.core')
           import_module('pytest_homeassistant')
           print(f'Python: {sys.version.split()[0]}')
-          for package in ('homeassistant', 'pytest-homeassistant', 'pytest', 'python-frank-energie'):
+          for package in ('homeassistant', 'pytest-homeassistant', 'pytest', 'python-frank-energie', 'anyio'):
               print(f'{package}: {version(package)}')
           PY
 
@@ -437,6 +452,8 @@ jobs:
             ${{ runner.temp }}/latest-ha/poetry.lock
             ${{ runner.temp }}/latest-ha/candidate-sha.txt
             ${{ runner.temp }}/latest-ha/home-assistant-version.txt
+            ${{ runner.temp }}/latest-ha/core-package-constraints.txt
+            ${{ runner.temp }}/latest-ha/anyio-pin.txt
             ${{ runner.temp }}/latest-ha/environment.txt
             ${{ runner.temp }}/latest-ha/pytest-results.xml
           if-no-files-found: error

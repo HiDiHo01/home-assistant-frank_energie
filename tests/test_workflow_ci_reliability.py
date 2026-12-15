@@ -279,6 +279,9 @@ def test_latest_homeassistant_validation_is_blocking_and_isolated() -> None:
     assert "poetry add --group dev --lock" in command
     assert '"homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"' in command
     assert "poetry check --lock" in command
+    assert "homeassistant/package_constraints.txt?ref=$HA_VERSION" in command
+    assert "--anyio-pin" in command
+    assert '"$anyio_pin"' in command
     assert "git diff --exit-code HEAD -- pyproject.toml poetry.lock" in command
 
 
@@ -295,6 +298,8 @@ def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
     assert "poetry run python -m pip check" in install["run"]
     verify = _named_step("ci.yaml", job, "Verify latest-release environment")
     assert "version(package) != expected" in verify["run"]
+    assert "actual_anyio != expected_anyio" in verify["run"]
+    assert "anyio-pin.txt" in verify["run"]
     assert "import_module('homeassistant.core')" in verify["run"]
     assert "import_module('pytest_homeassistant')" in verify["run"]
     test = _named_step("ci.yaml", job, "Test latest stable Home Assistant")
@@ -306,7 +311,13 @@ def test_latest_homeassistant_runs_full_suite_and_rechecks_release() -> None:
     assert "repos/home-assistant/core/releases/latest" in recheck["run"]
     assert '--expected "$HA_VERSION"' in recheck["run"]
     evidence = _named_step("ci.yaml", job, "Upload latest-release validation evidence")
-    for filename in ("poetry.lock", "pytest-results.xml", "candidate-sha.txt"):
+    for filename in (
+        "poetry.lock",
+        "pytest-results.xml",
+        "candidate-sha.txt",
+        "core-package-constraints.txt",
+        "anyio-pin.txt",
+    ):
         assert filename in evidence["with"]["path"]
 
 
@@ -364,6 +375,40 @@ def test_latest_homeassistant_release_parser(
     else:
         assert result.returncode != 0
         assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ("# Core constraints\nanyio==4.16.0\nh11==0.16.0\n", "anyio==4.16.0"),
+        ("anyio==4.15.1\n", "anyio==4.15.1"),
+        ("# anyio==4.16.0\n", None),
+        ("anyio>=4.16.0\n", None),
+        ("anyio==4.16.0\nanyio==4.15.1\n", None),
+        ("anyio==4.16.0; python_version > '3.13'\n", None),
+        ("anyio==4.16.0 --extra-index-url https://example.invalid\n", None),
+        ("anyio==4.16.0rc1\n", None),
+    ],
+)
+def test_latest_homeassistant_anyio_constraint(
+    constraints: str, expected: str | None
+) -> None:
+    """Use only the exact official stable AnyIO constraint, failing closed."""
+    script = ROOT / ".github" / "helpers" / "latest_homeassistant.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--anyio-pin"],
+        input=constraints,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{expected}\n"
 
 
 def test_flake8_parser_recognizes_diagnostics() -> None:

@@ -22,12 +22,31 @@ def stable_release_version(payload: object) -> str:
     return tag
 
 
+def anyio_constraint(constraints: str) -> str:
+    """Return the single exact stable AnyIO pin from Core's constraints."""
+    candidates = [
+        line.strip()
+        for line in constraints.splitlines()
+        if re.match(r"anyio(?:[ \t<>=!~;\[]|$)", line.strip(), re.IGNORECASE)
+    ]
+    if len(candidates) != 1 or not re.fullmatch(
+        r"anyio==[0-9]+\.[0-9]+\.[0-9]+", candidates[0]
+    ):
+        raise ValueError("Expected exactly one stable AnyIO pin in Core constraints.")
+    return candidates[0]
+
+
 def main() -> None:
-    """Read GitHub release JSON from stdin and optionally check freshness."""
+    """Read official release metadata or package constraints from stdin."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expected", help="Stable release already tested")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--expected", help="Stable release already tested")
+    mode.add_argument("--anyio-pin", action="store_true", help="Extract Core AnyIO pin")
     args = parser.parse_args()
     try:
+        if args.anyio_pin:
+            print(anyio_constraint(sys.stdin.read()))
+            return
         version = stable_release_version(json.load(sys.stdin))
     except ValueError as error:
         parser.error(str(error))
