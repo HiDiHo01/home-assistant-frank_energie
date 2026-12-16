@@ -2839,6 +2839,8 @@ _BATTERY_SENSOR_CASES = [
         "NO_RECENT_DATA",
         "no_recent_data",
     ),
+    ("battery_connection_status", "connection_status", "OFFLINE", "offline"),
+    ("battery_connection_status", "connection_status", "offline", "offline"),
     ("battery_connection_status", "connection_status", "UNKNOWN", "unknown"),
     ("battery_connection_status", "connection_status", None, None),
     ("battery_connection_status", "connection_status", "DISCONNECTED", "unknown"),
@@ -3047,6 +3049,89 @@ async def test_smart_battery_status_sensors_pass_ha_enum_validation(
     assert state.state == (expected if expected is not None else "unavailable")
 
 
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) -> None:
+    """Keep the same entity across synthetic connection states and missing data."""
+    from unittest.mock import MagicMock
+
+    from pytest_homeassistant.common import MockEntityPlatform
+
+    from custom_components.frank_energie.sensor import FrankEnergieSensor
+
+    battery = _battery_with_summary(
+        activity_status="STANDBY",
+        connection_status="CONNECTED",
+        grid_congestion_status="ENROLLED",
+    )
+    descriptions = _battery_status_descriptions()
+    coordinator = MagicMock()
+    coordinator.data = {const.DATA_BATTERIES: SimpleNamespace(batteries=[battery])}
+    entry = MagicMock()
+    entry.unique_id = "test_unique_id"
+    entry.entry_id = "test_entry_id"
+
+    connection = FrankEnergieSensor(
+        coordinator=coordinator,
+        description=descriptions["battery_connection_status"],
+        entry=entry,
+    )
+    platform = MockEntityPlatform(hass, domain="sensor", platform_name=const.DOMAIN)
+    await platform.async_add_entities([connection])
+    entity_id = connection.entity_id
+    unique_id = connection.unique_id
+
+    for raw_status, expected in (
+        ("CONNECTED", "connected"),
+        ("OFFLINE", "offline"),
+        ("NO_RECENT_DATA", "no_recent_data"),
+        ("UNKNOWN", "unknown"),
+        (None, "unavailable"),
+        ("CONNECTED", "connected"),
+    ):
+        battery.summary.connection_status = raw_status
+        connection.async_write_ha_state()
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == expected
+        assert connection.unique_id == unique_id
+        assert connection.entity_id == entity_id
+        assert descriptions["battery_activity_status"].value_fn(coordinator.data) == (
+            "standby"
+        )
+        assert descriptions["battery_grid_congestion_status"].value_fn(
+            coordinator.data
+        ) == "enrolled"
+
+
+def test_smart_battery_offline_from_installed_sdk() -> None:
+    """Verify SDK model parsing and native connection state once released."""
+    from python_frank_energie import domain
+
+    connection_enum = getattr(domain, "SmartBatteryConnectionStatus", None)
+    if connection_enum is None:
+        pytest.skip("the installed client has no SmartBatteryConnectionStatus yet")
+
+    battery = _battery_with_summary()
+    battery.summary = SmartBatterySummary.from_dict(
+        {
+            "lastKnownStateOfCharge": 50,
+            "lastKnownStatus": "IDLE_SMART_HOME",
+            "lastUpdate": "2026-11-24T12:00:00Z",
+            "totalResult": 0.0,
+            "activityStatus": "STANDBY",
+            "status": "OFFLINE",
+            "gridCongestionStatus": "ENROLLED",
+        }
+    )
+    assert battery.summary.connection_status is connection_enum.OFFLINE
+    data = {const.DATA_BATTERIES: SimpleNamespace(batteries=[battery])}
+    descriptions = _battery_status_descriptions()
+    assert descriptions["battery_connection_status"].value_fn(data) == "offline"
+    assert descriptions["battery_activity_status"].value_fn(data) == "standby"
+    assert descriptions["battery_grid_congestion_status"].value_fn(data) == "enrolled"
+    assert battery.summary.last_known_status is SmartBatteryStatus.IDLE_SMART_HOME
+
+
 _LIBRARY_STATUS_ENUM_OPTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("SmartBatteryActivityStatus", const.SMART_BATTERY_ACTIVITY_STATUSES),
     ("SmartBatteryConnectionStatus", const.SMART_BATTERY_CONNECTION_STATUSES),
@@ -3064,15 +3149,14 @@ _LIBRARY_STATUS_ENUM_OPTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 def test_every_library_status_member_is_a_listed_sensor_option(
     enum_name: str, options: tuple[str, ...]
 ) -> None:
-    """A value the client can return but the sensor does not list would be shown as
-    "unknown". Fail when the client gains a member so it is added deliberately."""
+    """Require exact sensor option parity with the installed SDK enum."""
     from python_frank_energie import domain
 
     enum_cls = getattr(domain, enum_name, None)
     if enum_cls is None:
         pytest.skip(f"the installed client has no {enum_name} yet")
 
-    assert {member.value.lower() for member in enum_cls} <= set(options)
+    assert {member.value.lower() for member in enum_cls} == set(options)
 
 
 def test_smart_battery_status_sensor_translations_ship() -> None:

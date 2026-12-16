@@ -1352,6 +1352,7 @@
         "state": {
           "connected": "Connected",
           "no_recent_data": "No recent data",
+          "offline": "Hors ligne",
           "unknown": "Unknown"
         }
       },

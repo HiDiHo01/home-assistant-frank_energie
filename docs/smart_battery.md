@@ -80,6 +80,23 @@ observation time. If a summary arrives without a timestamp, each receipt is
 a new observation and the most recent provider timestamp still applies to
 subsequent timestamped reports. Other battery measurements use the live response.
 
+### Battery connection status
+
+With a compatible published SDK, the **Battery Connection** sensor reports
+the connection state separately from the battery's activity, steering plan
+and grid-congestion status:
+
+- `connected`: the provider reports a connected battery.
+- `no_recent_data`: the provider reports no recent readings.
+- `offline`: the provider explicitly reports `OFFLINE`.
+- `unknown`: an explicit unknown or unrecognized connection state.
+
+A missing or empty connection status makes this sensor unavailable, not
+`offline`. The observed `OFFLINE` value does not establish a provider-wide
+transition rule and is not inferred from other battery states. It does not
+by itself make other battery sensors unavailable. The integration preserves
+the existing connection sensor identity and localized display labels.
+
 ## Battery Operating Modes
 
 Supported batteries expose selectable operating modes.
