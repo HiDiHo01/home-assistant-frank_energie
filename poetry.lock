@@ -3732,14 +3732,14 @@ six = ">=1.5"
 
 [[package]]
 name = "python-frank-energie"
-version = "2026.11.23"
+version = "2026.12.16"
 description = "Asynchronous Python client for the Frank Energie integration"
 optional = false
 python-versions = ">=3.12"
 groups = ["main"]
 files = [
-    {file = "python_frank_energie-2026.11.23-py3-none-any.whl", hash = "sha256:b9cae453d7087f823d0c608d5fae710de76c6d366bebf4ec617ce90e1819e3df"},
-    {file = "python_frank_energie-2026.11.23.tar.gz", hash = "sha256:4376f1dd96216155bcd4be3dc2c4600538ac23c6a506c6ebc8601e66d8fe1956"},
+    {file = "python_frank_energie-2026.12.16-py3-none-any.whl", hash = "sha256:3a91f737464dad448cc6c8684104db09491a9f3b3f280ff46d055ca6d5c0a112"},
+    {file = "python_frank_energie-2026.12.16.tar.gz", hash = "sha256:2672f723038c78934e6bfbb36bd42ca6118b9fde877634dcfa127651000ddb25"},
 ]
 
 [package.dependencies]
@@ -5065,4 +5065,4 @@ ifaddr = ">=0.1.7"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14.2,<4.0"
-content-hash = "a6e913bd0e100dc4f9d00efc8413ee37d137ef0377a52b424675f08bfd7d0086"
+content-hash = "1de1ab4d60aa37a5ff0b77e9bf915632ae4b7402fb2b9e8c4c826279108d2a51"
