@@ -3098,9 +3098,10 @@ async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) 
         assert descriptions["battery_activity_status"].value_fn(coordinator.data) == (
             "standby"
         )
-        assert descriptions["battery_grid_congestion_status"].value_fn(
-            coordinator.data
-        ) == "enrolled"
+        assert (
+            descriptions["battery_grid_congestion_status"].value_fn(coordinator.data)
+            == "enrolled"
+        )
 
 
 def test_smart_battery_offline_from_installed_sdk() -> None:
