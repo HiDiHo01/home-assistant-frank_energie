@@ -74,6 +74,18 @@ For the authenticated Smart heating / Slim verwarmen entity, follow
   draft-only publication gate for the already published `2026.11.9` client;
   track any remaining live-compatibility, CI and review blockers separately.
 
+## Smart Battery enum release gate
+
+- When the SDK gains a verified status member, synchronize the sensor options,
+  canonical strings and every locale. Test synthetic values even with the
+  older pinned client, including missing data and independent summary states.
+  Keep exact SDK enum parity and actual model-parsing tests as release gates.
+- Do not use an unreleased SDK branch to unblock downstream work. Keep
+  capability-gated sensors and the existing dependency pin until a compatible
+  stable wheel is available; record skipped SDK tests as unverified, not
+  successful coverage. Coordinate the dependency update with its tracking
+  issue and validate the locked and latest stable Home Assistant suites.
+
 ## Reporting
 
 Document old and new versions, verified source release/change evidence, all changed dependency declarations, compatibility impact, exact executed checks/results, and any unknowns. Never claim CI or an upstream release was verified without evidence.

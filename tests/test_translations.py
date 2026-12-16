@@ -84,6 +84,22 @@ def test_translation_keys_alignment() -> None:
         )
 
 
+def test_smart_battery_offline_translation() -> None:
+    """Localize the offline connection state without changing the sensor key."""
+    expected_labels = {
+        "strings.json": "Offline",
+        "en.json": "Offline",
+        "nl.json": "Offline",
+        "nl-BE.json": "Offline",
+        "fr.json": "Hors ligne",
+        "fr-BE.json": "Hors ligne",
+    }
+    for path in (STRINGS_FILE, *TRANSLATIONS_DIR.glob("*.json")):
+        translation = json.loads(path.read_text(encoding="utf-8"))
+        states = translation["entity"]["sensor"]["battery_connection_status"]["state"]
+        assert states["offline"] == expected_labels[path.name], path.name
+
+
 def test_smart_hvac_steering_status_translations() -> None:
     """Translate HVAC steering enum states in every supported language."""
     expected_states = {
