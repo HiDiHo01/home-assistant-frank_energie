@@ -1071,7 +1071,7 @@
         "state": {
           "connected": "Verbonden",
           "no_recent_data": "Geen recente gegevens",
-          "offline": "Hors ligne",
+          "offline": "Offline",
           "unknown": "Onbekend"
         }
       },
