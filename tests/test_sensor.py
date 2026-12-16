@@ -3051,12 +3051,12 @@ async def test_smart_battery_status_sensors_pass_ha_enum_validation(
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) -> None:
-    """Keep the same entity across synthetic connection states and missing data."""
+    """Preserve registered battery states, availability and identity across transitions."""
     from unittest.mock import MagicMock
 
     from pytest_homeassistant.common import MockEntityPlatform
 
-    from custom_components.frank_energie.sensor import FrankEnergieSensor
+    from custom_components.frank_energie.sensor import FrankEnergieSmartBatterySensor
 
     battery = _battery_with_summary(
         activity_status="STANDBY",
@@ -3064,21 +3064,35 @@ async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) 
         grid_congestion_status="ENROLLED",
     )
     descriptions = _battery_status_descriptions()
-    coordinator = MagicMock()
-    coordinator.data = {const.DATA_BATTERIES: SimpleNamespace(batteries=[battery])}
-    entry = MagicMock()
-    entry.unique_id = "test_unique_id"
-    entry.entry_id = "test_entry_id"
-
-    connection = FrankEnergieSensor(
-        coordinator=coordinator,
-        description=descriptions["battery_connection_status"],
-        entry=entry,
+    descriptions["battery_grid_congestion_status"] = replace(
+        descriptions["battery_grid_congestion_status"],
+        entity_registry_enabled_default=True,
     )
+    entry = MockConfigEntry(domain=const.DOMAIN, unique_id="test_unique_id")
+    entry.add_to_hass(hass)
+    coordinator = MagicMock()
+    coordinator.config_entry = entry
+    coordinator.last_update_success = True
+    coordinator.data = {const.DATA_BATTERIES: SimpleNamespace(batteries=[battery])}
+
+    entities = {
+        key: FrankEnergieSmartBatterySensor(
+            coordinator=coordinator,
+            description=description,
+            entry=entry,
+            battery_id=battery.id,
+            battery_name="Test battery",
+            battery_brand=battery.brand,
+        )
+        for key, description in descriptions.items()
+    }
     platform = MockEntityPlatform(hass, domain="sensor", platform_name=const.DOMAIN)
-    await platform.async_add_entities([connection])
-    entity_id = connection.entity_id
-    unique_id = connection.unique_id
+    platform.config_entry = entry
+    await platform.async_add_entities(list(entities.values()))
+    identities = {
+        key: (entity.entity_id, entity.unique_id) for key, entity in entities.items()
+    }
+    assert len({entity.entity_id for entity in entities.values()}) == 3
 
     for raw_status, expected in (
         ("CONNECTED", "connected"),
@@ -3089,19 +3103,18 @@ async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) 
         ("CONNECTED", "connected"),
     ):
         battery.summary.connection_status = raw_status
-        connection.async_write_ha_state()
-        state = hass.states.get(entity_id)
-        assert state is not None
-        assert state.state == expected
-        assert connection.unique_id == unique_id
-        assert connection.entity_id == entity_id
-        assert descriptions["battery_activity_status"].value_fn(coordinator.data) == (
-            "standby"
-        )
-        assert (
-            descriptions["battery_grid_congestion_status"].value_fn(coordinator.data)
-            == "enrolled"
-        )
+        expected_states = {
+            "battery_connection_status": expected,
+            "battery_activity_status": "standby",
+            "battery_grid_congestion_status": "enrolled",
+        }
+        for key, entity in entities.items():
+            entity.async_write_ha_state()
+            state = hass.states.get(entity.entity_id)
+            assert state is not None
+            assert state.state == expected_states[key]
+            assert entity.available is (expected_states[key] != "unavailable")
+            assert (entity.entity_id, entity.unique_id) == identities[key]
 
 
 def test_smart_battery_offline_from_installed_sdk() -> None:
