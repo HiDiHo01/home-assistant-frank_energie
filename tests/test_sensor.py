@@ -3114,7 +3114,9 @@ async def test_smart_battery_connection_status_transitions(hass: HomeAssistant) 
             assert state is not None
             assert state.state == expected_states[key]
             assert entity.available is (expected_states[key] != "unavailable")
-            assert (entity.entity_id, entity.unique_id) == identities[key]
+            expected_entity_id, expected_unique_id = identities[key]
+            assert entity.entity_id == expected_entity_id
+            assert entity.unique_id == expected_unique_id
 
 
 def test_smart_battery_offline_from_installed_sdk() -> None:
