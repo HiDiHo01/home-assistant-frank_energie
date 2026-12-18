@@ -216,25 +216,32 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         except (HomeAssistantError, OSError) as err:
             _LOGGER.warning("Unable to save usage history (%s)", type(err).__name__)
 
+    def _due_since(self, month: date, revision: str, now: datetime) -> datetime | None:
+        """Return the queue timestamp, prioritizing untried or corrected periods."""
+        retry = self._retry.get(month)
+        if retry is not None and retry > now:
+            return None
+        cached = self._months.get(month)
+        if cached is None or cached.revision != revision:
+            return retry or datetime.min.replace(tzinfo=UTC)
+        interval = _RECHECK if cached.volumes else _RETRY
+        if now - cached.checked < interval:
+            return None
+        return retry or cached.checked
+
     def _due_month(
         self, candidates: dict[date, str], period: date, now: datetime
     ) -> date | None:
         """Fill the previous year first, then YTD and older years before rechecks."""
         due: list[tuple[datetime, int, date]] = []
         for month, revision in candidates.items():
-            previous = self._retry.get(month)
-            if previous is not None and previous > now:
+            previous = self._due_since(month, revision, now)
+            if previous is None:
                 continue
-            cached = self._months.get(month)
-            if cached is not None and cached.revision == revision:
-                interval = _RECHECK if cached.volumes else _RETRY
-                if now - cached.checked < interval:
-                    continue
-                previous = previous or cached.checked
             priority = (
                 0 if month.year == period.year - 1 else period.year - month.year + 1
             )
-            due.append((previous or datetime.min.replace(tzinfo=UTC), priority, month))
+            due.append((previous, priority, month))
         return min(due)[-1] if due else None
 
     async def _async_fetch(self, month: date, revision: str, now: datetime) -> None:

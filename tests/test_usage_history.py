@@ -11,6 +11,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.icon import async_get_icons
 from python_frank_energie.exceptions import RateLimitException, RequestException
 from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
 from pytest_homeassistant.common import MockConfigEntry
@@ -203,7 +204,8 @@ async def test_profile_backfill_and_restore(
     assert annual["through"] == "2026-01-31"
     assert annual["ytd_complete"] is True
     cache = await usage_history_store(hass, entry.entry_id).async_load()
-    assert cache is not None and isinstance(cache["months"], dict)
+    assert cache is not None
+    assert isinstance(cache["months"], dict)
     assert len(cache["months"]) == 13
     assert all(
         value not in str(cache) for value in ("private-", "test-site", "items", "costs")
@@ -401,3 +403,21 @@ async def test_history_cancellation_preserves_verified_cache(
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await store.async_load() == original
+
+
+async def test_profile_sensor_icons(hass: HomeAssistant) -> None:
+    """Check all twelve profile defaults independently of other service icons."""
+    icons = (await async_get_icons(hass, "entity", (DOMAIN,)))[DOMAIN]["sensor"]
+    expected = {
+        "weight": "mdi:chart-pie",
+        "annual": "mdi:chart-line",
+        "current_month": "mdi:calendar-month",
+        "remaining": "mdi:calendar-clock",
+    }
+    assert {
+        key: value for key, value in icons.items() if key.startswith("usage_profile_")
+    } == {
+        f"usage_profile_{kind}_{metric}": {"default": icon}
+        for kind in ("electricity", "feed_in", "gas")
+        for metric, icon in expected.items()
+    }
