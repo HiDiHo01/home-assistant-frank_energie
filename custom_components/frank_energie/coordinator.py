@@ -4936,9 +4936,14 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             return
         if not self._owns_usage_site(site):
             return
-        if isinstance(usage, PeriodUsageAndCosts) and await async_record_period_usage(
+        recorded = isinstance(
+            usage, PeriodUsageAndCosts
+        ) and await async_record_period_usage(
             self.hass, self.config_entry, site, usage, now_utc, owner=self
-        ):
+        )
+        if not self._owns_usage_site(site):
+            return
+        if recorded:
             pending.pop(missed, None)
         else:
             pending[missed] = now_utc + timedelta(days=1)

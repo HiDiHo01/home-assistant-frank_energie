@@ -31,8 +31,9 @@ in memory and survive entry reloads within the running Home Assistant process.
 
 ## Seasonal usage history
 
-History retrieval starts in the background when at least one profile
-entity is enabled. The sensors share at most one monthly SDK request per
+Setup checks the local cache for previous electricity export. Monthly
+requests start in the background when at least one profile entity is
+enabled. The sensors share at most one monthly SDK request per
 refresh at the configured statistics interval, with a 15-minute minimum.
 At the default hourly interval, retrieving a full year takes about twelve
 refreshes. The previous calendar year comes first, followed by this year's
@@ -46,12 +47,14 @@ day. Disabled feed-in sensors do not trigger retries. Invoice corrections
 invalidate their month even when they arrive during a request. The current
 month and year are evaluated in Amsterdam time on each refresh.
 
-Daily and monthly usage requests share the provider's cooldown. With
-Recorder enabled, the integration remembers daily requests blocked by the
-limit. After the deadline, it fetches yesterday first. Each successful daily
-fetch can then recover one older missed date for Recorder without replacing
-the current Insight values. The queue survives an entry reload and is
-cleared on entry removal or a full Home Assistant restart.
+Daily and monthly usage requests share the provider's cooldown. The
+integration also honors a typed rate limit wrapped by the SDK in a usage
+error. A token renewal limit still applies to all authenticated calls for
+that entry. With Recorder enabled, the integration remembers daily
+requests blocked by the limit. After the deadline, it fetches yesterday
+first. Each successful daily fetch can then recover one older missed date
+for Recorder without replacing the current Insight values. The queue survives
+an entry reload and is cleared on entry removal or a Home Assistant restart.
 
 ## Previous-day price history
 

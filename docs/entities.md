@@ -184,7 +184,8 @@ Open the **Insight** device under **Settings → Devices & services → Frank
 Energie**. Enable the individual entities you need from the disabled entities
 list. The integration offers these four snapshots for each known electricity
 or gas contract. Electricity feed-in appears separately after a positive
-daily export reading for this site.
+export reading in kWh. The integration remembers this for the selected site,
+so a day without export does not hide these entities after a restart.
 
 | Entity | Meaning |
 | --- | --- |

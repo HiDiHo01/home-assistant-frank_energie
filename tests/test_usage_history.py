@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,12 +14,12 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY, ConfigEntry
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.icon import async_get_icons
 from python_frank_energie.exceptions import RateLimitException, RequestException
 from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.frank_energie import FrankEnergieEntryData
 from custom_components.frank_energie.const import DATA_INVOICES, DATA_USAGE, DOMAIN
@@ -27,6 +28,7 @@ from custom_components.frank_energie.usage_history import (
     UsageHistoryCoordinator,
     usage_history_store,
 )
+from custom_components.frank_energie.usage_statistics import deferred_usage_days
 
 from .test_consumption_profile import monthly_usage
 from .test_contract_support import _api_for_contracts
@@ -165,6 +167,75 @@ async def test_opt_in_and_feed_in_discovery(
         expected.update(f"feed_in_{metric}" for metric in _METRICS)
     assert registered() == expected
     assert not _requests(api)
+
+
+async def test_feed_in_discovery_survives_zero_export_only_for_the_same_site(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep the original feed-in entity through winter without crossing sites."""
+    freezer.move_to(_START)
+    entry = _entry(hass)
+    api = _api()
+    registry = er.async_get(hass)
+    unique_id = f"{entry.entry_id}_usage_profile_feed_in_weight"
+    zero = monthly_usage(date(2026, 1, 1), 0)
+    positive = monthly_usage(date(2026, 1, 1))
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts:
+        """Report a zero day and return independent, complete export months."""
+        if len(period) != 7:
+            return replace(zero, feed_in=zero.electricity)
+        month = monthly_usage(date.fromisoformat(f"{period}-01"))
+        return replace(month, feed_in=month.electricity)
+
+    api.period_usage_and_costs.side_effect = usage
+    await _setup(hass, entry, api)
+    assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+    stats = entry.runtime_data.statistics_coordinator
+    assert positive.electricity is not None
+    invalid = replace(positive.electricity, unit="m³")
+    stats.async_set_updated_data(
+        {**stats.data, DATA_USAGE: replace(positive, feed_in=invalid)}
+    )
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+    stats.async_set_updated_data(
+        {**stats.data, DATA_USAGE: replace(positive, feed_in=positive.electricity)}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+    assert entity_id is not None
+    assert not _requests(api)
+    with patch("custom_components.frank_energie.FrankEnergie", return_value=api):
+        registry.async_update_entity(entity_id, disabled_by=None)
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
+        async_fire_time_changed(hass, datetime.now(UTC))
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert _requests(api) == [("test-site", "2025-01")]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    coordinator = await _start(hass, entry, api)
+    await _fill(coordinator, freezer)
+    original = _state(hass, entity_id).state
+    assert float(original) == pytest.approx(100 * 28 / 365)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    store = usage_history_store(hass, entry.entry_id)
+    cached = await store.async_load()
+    assert cached is not None
+    assert cached.pop("export_seen") is True
+    await store.async_save(cached)
+    await _start(hass, entry, api)
+    assert _state(hass, entity_id).state == original
+    assert len(_requests(api)) == 13
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "site_reference": "other-site"}
+    )
+    await _start(hass, entry, api)
+    assert len(_requests(api)) == 13
+    state = hass.states.get(entity_id)
+    assert state is None or state.state == STATE_UNAVAILABLE
 
 
 async def test_profile_backfill_and_restore(
@@ -435,6 +506,31 @@ async def test_profile_sensor_icons(hass: HomeAssistant) -> None:
     }
 
 
+async def test_history_retains_only_enabled_streams(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep bundled gas and export totals out of an electricity-only cache."""
+    freezer.move_to(_START)
+    entry = _entry(hass)
+    api = _api(("ELECTRICITY", "GAS"))
+    _enable(hass, entry)
+    month = monthly_usage(date(2025, 1, 1))
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Supply three valid streams together for the monthly request."""
+        if len(period) != 7:
+            return None
+        return replace(month, gas=month.electricity, feed_in=month.electricity)
+
+    api.period_usage_and_costs.side_effect = usage
+    await _start(hass, entry, api)
+    cached = await usage_history_store(hass, entry.entry_id).async_load()
+    assert cached is not None
+    months = cached["months"]
+    assert isinstance(months, dict)
+    assert set(months["2025-01-01"]["volumes"]) == {"electricity"}
+
+
 async def test_partial_dual_contract_retries_missing_gas_after_one_day(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -467,6 +563,11 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
 
     api.period_usage_and_costs.side_effect = usage
     coordinator = await _start(hass, entry, api)
+    cached = await usage_history_store(hass, entry.entry_id).async_load()
+    assert cached is not None
+    months = cached["months"]
+    assert isinstance(months, dict)
+    assert set(months["2025-01-01"]["volumes"]) == {"electricity"}
     await _fill(coordinator, freezer)
     original = _state(hass, electricity["weight"]).state
     assert float(original) == pytest.approx(100 * 28 / 365)
@@ -496,8 +597,10 @@ async def test_invoice_changes_during_history_retrieval(
     coordinator = await _start(hass, entry, api)
     source = entry.runtime_data.invoice_coordinator
 
-    async def usage(site: str, period: str) -> PeriodUsageAndCosts:
+    async def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
         """Publish a new invoice snapshot while fetching January's readings."""
+        if len(period) != 7:
+            return None
         if period == "2026-01":
             if corrected:
                 records = list(source.data[DATA_INVOICES].all_periods_invoices)
@@ -510,7 +613,10 @@ async def test_invoice_changes_during_history_retrieval(
         return monthly_usage(date.fromisoformat(f"{period}-01"))
 
     api.period_usage_and_costs.side_effect = usage
-    await _fill(coordinator, freezer)
+    # Advance only the wall clock while driving history explicitly, so a
+    # scheduled invoice refresh cannot replace the simulated outage.
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        await _fill(coordinator, freezer)
     weight = _state(hass, ids["weight"])
     assert weight.attributes["stale"] is (not corrected)
     if corrected:
@@ -587,3 +693,46 @@ async def test_history_cooldown_replays_missed_recorder_day_after_midnight(
     key = next(key for key in metadata if "electricity_usage" in key)
     assert [row["state"] for row in rows[key]] == pytest.approx([1, 2])
     assert [row["sum"] for row in rows[key]] == pytest.approx([1, 3])
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+async def test_replaced_replay_leaves_recorder_and_retry_date_untouched(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Replace the coordinator during the last Recorder read before submission."""
+    recorder = await async_setup_recorder_instance(hass)
+    now = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _entry(hass)
+    api = _api()
+    await _setup(hass, entry, api)
+    owner = entry.runtime_data
+    stats = owner.statistics_coordinator
+    missed = now - timedelta(days=2)
+    pending = deferred_usage_days(hass, entry, "test-site")
+    pending[missed.date()] = missed
+    api.period_usage_and_costs.side_effect = None
+    api.period_usage_and_costs.return_value = PeriodUsageAndCosts(
+        "deferred", None, _category(_reading(missed, 2, 0.1)), None
+    )
+    run_job = recorder.async_add_executor_job
+
+    async def replace_owner(job: Callable[..., Any], *args: Any) -> Any:
+        """Let the read complete, then publish the successor before returning."""
+        result = await run_job(job, *args)
+        if len(args) > 1 and "electricity_cost" in str(args[1]):
+            entry.runtime_data = replace(owner, statistics_coordinator=AsyncMock())
+        return result
+
+    try:
+        with patch.object(recorder, "async_add_executor_job", replace_owner):
+            await stats._async_recover_deferred_usage(
+                pending, "test-site", date(2026, 7, 20), now
+            )
+        assert entry.runtime_data is not owner
+        metadata, _ = await _history(hass, recorder)
+        assert (metadata, pending) == ({}, {missed.date(): missed})
+    finally:
+        entry.runtime_data = owner
