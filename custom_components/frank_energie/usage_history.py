@@ -60,14 +60,16 @@ class _Month:
     revision: str
     checked: datetime
     readings: dict[str, _Reading]
-    annual: bool = False
+    requested: frozenset[str]
+    annual: bool
 
     def next_check(self, expected: set[str]) -> datetime:
-        """Retry missing streams daily without extending older readings' lifetimes."""
+        """Distinguish a newly enabled stream or annual gap from a failed repair."""
         retry = self.checked + _RETRY
         if not expected.issubset(self.readings):
-            # A gap in a year has not yet had a targeted monthly request.
-            return self.checked + _MIN_INTERVAL if self.annual else retry
+            if self.annual or expected - self.requested:
+                return self.checked + _MIN_INTERVAL
+            return retry
         oldest = min(self.readings[kind].verified for kind in expected)
         return max(retry, oldest + _RECHECK)
 
@@ -77,6 +79,7 @@ class _Month:
             "revision": self.revision,
             "checked": self.checked.isoformat(),
             "annual": self.annual,
+            "requested": sorted(self.requested),
             "volumes": {
                 kind: {
                     "unit": reading.volume.unit,
@@ -142,7 +145,15 @@ def _read_month(raw: object, month: date, now: datetime) -> _Month | None:
         reading = _read_volume(kind, raw["volumes"].get(kind), month, checked)
         if reading is not None:
             readings[kind] = reading
-    return _Month(revision, checked, readings, raw.get("annual") is True)
+    requested = raw.get("requested")
+    streams = requested if isinstance(requested, list) else readings
+    return _Month(
+        revision,
+        checked,
+        readings,
+        frozenset(kind for kind in CATEGORIES if kind in streams),
+        raw.get("annual") is True,
+    )
 
 
 def _invoice_months(
@@ -419,9 +430,11 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
     def _can_batch(self, month: date, revision: str, expected: set[str]) -> bool:
         """Group unseen months and routine rechecks, excluding repairs."""
         cached = self._months.get(month)
-        return cached is None or (
-            cached.revision == revision and expected.issubset(cached.readings)
-        )
+        if cached is None:
+            return True
+        if cached.revision != revision:
+            return False
+        return bool(expected - cached.requested) or expected.issubset(cached.readings)
 
     def _selected_year(
         self, request: _Request, now: datetime
@@ -444,7 +457,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         usage = data.get(DATA_INSIGHT_USAGE)
         if not isinstance(usage, PeriodUsageAndCosts):
             return None
-        if not request.revisions.items() <= stamp.revisions.items():
+        if request.revisions.items() - stamp.revisions.items():
             return None
         return usage, stamp.fetched
 
@@ -511,7 +524,9 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             for kind, reading in previous.readings.items():
                 if kind in omitted:
                     readings[kind] = reading
-        self._months[month] = _Month(revision, checked, readings, request.annual)
+        self._months[month] = _Month(
+            revision, checked, readings, frozenset(enabled), request.annual
+        )
         self._retry.pop(month, None)
 
     async def _async_fetch(self, request: _Request, now: datetime) -> None:

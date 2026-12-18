@@ -52,7 +52,9 @@ waits one day before retrying. A transient failure of the annual request
 defers that batch for one day without triggering separate monthly calls.
 A server rate limit follows its own deadline.
 
-Disabled streams never trigger retries. When a retry omits a stream on
+Disabled streams never trigger retries. Enabling another stream later
+can retrieve a full year for it in one request, even when other streams
+are already cached. When a retry omits a stream on
 an unchanged invoice, previous verified readings retain their original
 timestamps and recheck dates. Corrections invalidate the affected month.
 The worker rechecks revisions before saving. Open months remain excluded.

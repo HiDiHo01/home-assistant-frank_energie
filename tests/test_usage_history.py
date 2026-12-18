@@ -813,8 +813,10 @@ async def test_history_reuses_only_the_matching_annual_insight(
     assert stats.data[DATA_INSIGHT_PERIOD] == stats.insight_period == selected
     original = stats.data[DATA_INSIGHT_USAGE]
     assert isinstance(original, PeriodUsageAndCosts)
-    freezer.tick(timedelta(hours=1))
-    await coordinator.async_refresh()
+    # Advance only wall time so the scheduled Insight poll cannot add its own call.
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        freezer.tick(timedelta(hours=1))
+        await coordinator.async_refresh()
     assert _requests(api) == expected
     assert stats.data[DATA_INSIGHT_USAGE] is original
 
@@ -949,10 +951,13 @@ async def test_current_year_uses_only_closed_billed_months(
     assert _requests(api) == [("test-site", "2026")]
     assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
     saved = await usage_history_store(hass, entry.entry_id).async_load()
-    assert saved is not None and isinstance(saved["months"], dict)
+    assert saved is not None
+    assert isinstance(saved["months"], dict)
     assert set(saved["months"]) == {"2026-01-01", "2026-02-01"}
-    freezer.move_to("2026-04-01T10:00:00Z")
-    await coordinator.async_refresh()
+    # Isolate the history request from the regular selected-period refresh.
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        freezer.move_to("2026-04-01T10:00:00Z")
+        await coordinator.async_refresh()
     assert _requests(api) == [("test-site", "2026"), ("test-site", "2026-03")]
 
 
@@ -979,8 +984,10 @@ async def test_changed_invoice_during_annual_fetch_retries_only_that_month(
     api.period_usage_and_costs.side_effect = usage
     coordinator = await _start(hass, entry, api)
     saved = await usage_history_store(hass, entry.entry_id).async_load()
-    assert saved is not None and isinstance(saved["months"], dict)
-    assert len(saved["months"]) == 11 and "2025-03-01" not in saved["months"]
+    assert saved is not None
+    assert isinstance(saved["months"], dict)
+    assert len(saved["months"]) == 11
+    assert "2025-03-01" not in saved["months"]
     assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
     freezer.tick(timedelta(hours=1))
     await coordinator.async_refresh()
@@ -1032,3 +1039,46 @@ async def test_shared_annual_fetch_survives_one_cancelled_consumer(
     assert _requests(api) == [("test-site", "2025")]
     assert await stats.async_fetch_usage_year("2025") is year
     assert _requests(api) == [("test-site", "2025")] * 2
+
+
+async def test_newly_enabled_gas_reuses_calendar_year_batch(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Load gas in one request even when electricity is already fully cached."""
+    freezer.move_to(_START)
+    api = _api(("ELECTRICITY", "GAS"))
+    api.invoices.return_value = Invoices([_invoice(2025, i) for i in range(1, 13)])
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+    await _start(hass, entry, api)
+    original = _state(hass, ids["weight"])
+    registry = er.async_get(hass)
+    gas = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_usage_profile_gas_weight"
+    )
+    assert gas is not None
+    freezer.tick(timedelta(hours=1))
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Return only the newly requested gas stream in cubic metres."""
+        if period != "2025":
+            return None
+        year = annual_usage(2025)
+        source = year.electricity
+        assert source is not None
+        rows = [replace(item, unit="m3") for item in source.items]
+        gas_data = replace(source, unit="m3", items=rows)
+        return replace(year, gas=gas_data, electricity=None)
+
+    api.period_usage_and_costs.side_effect = usage
+    with patch("custom_components.frank_energie.FrankEnergie", return_value=api):
+        registry.async_update_entity(gas, disabled_by=None)
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
+        async_fire_time_changed(hass, datetime.now(UTC))
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert _requests(api) == [("test-site", "2025")] * 2
+    assert float(_state(hass, gas).state) == pytest.approx(100 * 28 / 365)
+    restored = _state(hass, ids["weight"])
+    assert restored.state == original.state
+    assert restored.attributes["last_verified"] == original.attributes["last_verified"]
