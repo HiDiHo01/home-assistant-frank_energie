@@ -595,6 +595,141 @@
       "costs_electricity_yesterday": {
         "name": "Kosten elektriciteit"
       },
+      "usage_profile_electricity_weight": {
+        "name": "Maandaandeel stroomverbruik",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "reference_years": { "name": "Referentiejaren" },
+          "first_year": { "name": "Eerste referentiejaar" },
+          "year_count": { "name": "Aantal referentiejaren" },
+          "excluded_years": { "name": "Uitgesloten jaren" },
+          "monthly_weights": { "name": "Maandaandelen (%)" }
+        }
+      },
+      "usage_profile_electricity_annual": {
+        "name": "Geschat stroomverbruik dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_electricity_current_month": {
+        "name": "Geschat stroomverbruik deze maand",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_electricity_remaining": {
+        "name": "Geschat resterend stroomverbruik dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_gas_weight": {
+        "name": "Maandaandeel gasverbruik",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "reference_years": { "name": "Referentiejaren" },
+          "first_year": { "name": "Eerste referentiejaar" },
+          "year_count": { "name": "Aantal referentiejaren" },
+          "excluded_years": { "name": "Uitgesloten jaren" },
+          "monthly_weights": { "name": "Maandaandelen (%)" }
+        }
+      },
+      "usage_profile_gas_annual": {
+        "name": "Geschat gasverbruik dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_gas_current_month": {
+        "name": "Geschat gasverbruik deze maand",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_gas_remaining": {
+        "name": "Geschat resterend gasverbruik dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_feed_in_weight": {
+        "name": "Maandaandeel teruglevering",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "reference_years": { "name": "Referentiejaren" },
+          "first_year": { "name": "Eerste referentiejaar" },
+          "year_count": { "name": "Aantal referentiejaren" },
+          "excluded_years": { "name": "Uitgesloten jaren" },
+          "monthly_weights": { "name": "Maandaandelen (%)" }
+        }
+      },
+      "usage_profile_feed_in_annual": {
+        "name": "Geschatte teruglevering dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_feed_in_current_month": {
+        "name": "Geschatte teruglevering deze maand",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
+      "usage_profile_feed_in_remaining": {
+        "name": "Geschatte resterende teruglevering dit jaar",
+        "state_attributes": {
+          "last_verified": { "name": "Laatste controle van maandgegevens" },
+          "stale": { "name": "Verouderde gegevens" },
+          "through": { "name": "Gemeten tot en met" },
+          "ytd_complete": { "name": "Alle afgesloten maanden dit jaar gemeten" },
+          "actual": { "name": "Gemeten sinds jaarbegin" },
+          "covered_weight": { "name": "Gedekt aandeel (%)" }
+        }
+      },
       "usage_electricity_yesterday": {
         "name": "Verbruik elektriciteit"
       },

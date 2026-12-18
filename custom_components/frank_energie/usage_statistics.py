@@ -5,11 +5,10 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Final
-from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models.statistics import (
@@ -30,10 +29,10 @@ from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 from python_frank_energie.models import EnergyCategory, PeriodUsageAndCosts, UsageItem
 from sqlalchemy.exc import SQLAlchemyError
 
-from .const import DOMAIN, TIMEZONE_AMSTERDAM
+from .const import DOMAIN
+from .usage_intervals import usage_bounds
 
 _LOGGER = logging.getLogger(__name__)
-_LOCAL_ZONE: Final = ZoneInfo(TIMEZONE_AMSTERDAM)
 _HOUR: Final = timedelta(hours=1)
 _INTERVAL_LENGTHS: Final = (timedelta(minutes=15), _HOUR)
 _ENERGY_UNIT: Final = UnitOfEnergy.KILO_WATT_HOUR
@@ -77,41 +76,6 @@ class _UsageInterval:
     costs: float
 
 
-def _utc_time(value: datetime) -> datetime | None:
-    """Resolve an offset or an unambiguous Amsterdam wall time to UTC."""
-    if value.utcoffset() is not None:
-        return value.astimezone(UTC)
-    local = value.replace(tzinfo=_LOCAL_ZONE, fold=0)
-    if local.utcoffset() != local.replace(fold=1).utcoffset():
-        return None
-    return local.astimezone(UTC)
-
-
-def _clock_bounds(item: UsageItem) -> tuple[datetime, datetime]:
-    """Combine separate provider date and clock fields across midnight."""
-    day = date.fromisoformat(item.date)
-    start_clock = time.fromisoformat(item.from_time)
-    if item.till_time in {"24:00", "24:00:00"}:
-        return datetime.combine(day, start_clock), datetime.combine(
-            day + timedelta(days=1), time.min
-        )
-    end_clock = time.fromisoformat(item.till_time)
-    end_day = day
-    if end_clock.replace(tzinfo=None) <= start_clock.replace(tzinfo=None):
-        end_day += timedelta(days=1)
-    return datetime.combine(day, start_clock), datetime.combine(end_day, end_clock)
-
-
-def _usage_bounds(item: UsageItem) -> tuple[datetime | None, datetime | None]:
-    """Read ISO timestamps or provider date and clock fields."""
-    try:
-        start = datetime.fromisoformat(item.from_time)
-        end = datetime.fromisoformat(item.till_time)
-    except ValueError:
-        start, end = _clock_bounds(item)
-    return _utc_time(start), _utc_time(end)
-
-
 def _usage_interval(
     item: UsageItem, category_unit: str, now_utc: datetime, *, gas: bool
 ) -> _UsageInterval | None:
@@ -130,7 +94,7 @@ def _usage_interval(
     ):
         return None
     try:
-        start, end = _usage_bounds(item)
+        start, end = usage_bounds(item)
     except (ValueError, OverflowError):
         return None
     if start is None or end is None or end > now_utc:

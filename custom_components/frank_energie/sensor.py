@@ -147,6 +147,7 @@ from .device_inventory import (
     battery_sensor_unique_id,
     inventory_device_identifiers,
 )
+from .profile_sensor import async_setup_usage_profile_sensors
 from .smart_hvac_sensor import async_setup_smart_hvac_sensors
 from .statistics import lowest_window
 
@@ -5881,6 +5882,7 @@ async def async_setup_entry(
     _async_setup_smart_battery_sensors(hass, config_entry, async_add_entities)
     _async_setup_battery_period_sensors(hass, config_entry, async_add_entities)
     async_setup_smart_hvac_sensors(hass, config_entry, async_add_entities)
+    async_setup_usage_profile_sensors(hass, config_entry, async_add_entities, contracts)
     _LOGGER.debug("All sensors added for entry: %s", config_entry.entry_id)
 
 

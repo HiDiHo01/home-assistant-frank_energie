@@ -58,6 +58,7 @@ from .rate_limit import (
 )
 from .services import async_setup_services
 from .smart_hvac import FrankEnergieSmartHvacCoordinator
+from .usage_history import usage_history_store
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -167,6 +168,7 @@ async def async_remove_entry(
     """Clean up persistent storage when a config entry is removed."""
     _LOGGER.debug("Removing entry: %s", entry.entry_id)
     await price_cache_store(hass, entry.entry_id).async_remove()
+    await usage_history_store(hass, entry.entry_id).async_remove()
     remove_rate_limit_state(hass, entry.entry_id)
     from .usage_statistics import remove_import_lock
 

@@ -927,6 +927,141 @@
       "trees_count": {
         "name": "Nombre d'arbres"
       },
+      "usage_profile_electricity_weight": {
+        "name": "Part mensuelle de la consommation électrique",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "reference_years": { "name": "Années de référence" },
+          "first_year": { "name": "Première année de référence" },
+          "year_count": { "name": "Nombre d’années de référence" },
+          "excluded_years": { "name": "Années exclues" },
+          "monthly_weights": { "name": "Parts mensuelles (%)" }
+        }
+      },
+      "usage_profile_electricity_annual": {
+        "name": "Consommation électrique annuelle estimée",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_electricity_current_month": {
+        "name": "Consommation électrique estimée ce mois-ci",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_electricity_remaining": {
+        "name": "Consommation électrique restante estimée cette année",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_gas_weight": {
+        "name": "Part mensuelle de la consommation de gaz",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "reference_years": { "name": "Années de référence" },
+          "first_year": { "name": "Première année de référence" },
+          "year_count": { "name": "Nombre d’années de référence" },
+          "excluded_years": { "name": "Années exclues" },
+          "monthly_weights": { "name": "Parts mensuelles (%)" }
+        }
+      },
+      "usage_profile_gas_annual": {
+        "name": "Consommation annuelle de gaz estimée",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_gas_current_month": {
+        "name": "Consommation de gaz estimée ce mois-ci",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_gas_remaining": {
+        "name": "Consommation de gaz restante estimée cette année",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_feed_in_weight": {
+        "name": "Part mensuelle de l’injection d’électricité",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "reference_years": { "name": "Années de référence" },
+          "first_year": { "name": "Première année de référence" },
+          "year_count": { "name": "Nombre d’années de référence" },
+          "excluded_years": { "name": "Années exclues" },
+          "monthly_weights": { "name": "Parts mensuelles (%)" }
+        }
+      },
+      "usage_profile_feed_in_annual": {
+        "name": "Injection annuelle d’électricité estimée",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_feed_in_current_month": {
+        "name": "Injection d’électricité estimée ce mois-ci",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
+      "usage_profile_feed_in_remaining": {
+        "name": "Injection d’électricité restante estimée cette année",
+        "state_attributes": {
+          "last_verified": { "name": "Dernière vérification mensuelle" },
+          "stale": { "name": "Données périmées" },
+          "through": { "name": "Mesures jusqu’au" },
+          "ytd_complete": { "name": "Tous les mois écoulés de cette année mesurés" },
+          "actual": { "name": "Cumul depuis janvier" },
+          "covered_weight": { "name": "Part couverte (%)" }
+        }
+      },
       "usage_electricity_yesterday": {
         "name": "Consommation électricité"
       },

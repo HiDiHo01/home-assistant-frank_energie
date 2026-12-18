@@ -494,6 +494,10 @@ def test_no_unused_or_missing_translation_keys() -> None:
     }
     assert dynamic_vehicle_keys == {f"charging_hour_{weekday}" for weekday in WEEKDAYS}
 
+    from custom_components.frank_energie.profile_sensor import PROFILE_SENSORS
+
+    profile_keys = {description.translation_key for description in PROFILE_SENSORS}
+    assert len(profile_keys) == 12
     month_insights_keys = {
         description.translation_key
         for description in SENSOR_TYPES
@@ -517,6 +521,7 @@ def test_no_unused_or_missing_translation_keys() -> None:
         | dynamic_whitelist
         | dynamic_vehicle_keys
         | month_insights_keys
+        | profile_keys
     )
     unused_entity_keys = strings_entity_keys - all_used_entity_keys
     assert not unused_entity_keys, (
@@ -530,7 +535,10 @@ def test_no_unused_or_missing_translation_keys() -> None:
 
     # Verify that all explicit translation keys defined in Python are translated in strings.json
     missing_entity_keys = (
-        extractor.translation_keys | dynamic_vehicle_keys | month_insights_keys
+        extractor.translation_keys
+        | dynamic_vehicle_keys
+        | month_insights_keys
+        | profile_keys
     ) - (strings_entity_keys)
     assert not missing_entity_keys, (
         f"Translation keys defined in code but missing from strings.json: {sorted(missing_entity_keys)}"

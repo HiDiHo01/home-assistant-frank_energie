@@ -29,6 +29,22 @@ provider quota or immediately retry a failed request. A zero delay permits the
 next explicit attempt and does not accelerate automatic polling. Cooldowns are
 in memory and survive entry reloads within the running Home Assistant process.
 
+## Seasonal usage history
+
+History retrieval starts in the background when at least one profile
+entity is enabled. The sensors share at most one monthly SDK request per
+refresh at the configured statistics interval, with a 15-minute minimum.
+At the default hourly interval, retrieving a full year takes about twelve
+refreshes. The previous calendar year comes first, followed by this year's
+closed months and older years. The usual maintenance window and SDK
+cooldowns apply.
+
+Verified months survive a restart and are checked again after 30 days.
+Empty results and transient failures can be retried after a day. Changed
+invoice records invalidate their month at the next history refresh.
+Inactive sensors never start a second backfill. The current month and
+year are evaluated in Amsterdam time on each refresh.
+
 ## Previous-day price history
 
 On upgrade, legacy price caches without explicit site and connection identity
