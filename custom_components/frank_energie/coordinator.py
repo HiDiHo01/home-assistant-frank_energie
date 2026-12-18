@@ -138,6 +138,7 @@ from .helpers import (
 from .rate_limit import get_rate_limit_state, rate_limit_update_failed
 from .mutation_queue import MutationQueue
 from .repairs import async_process_device_inventory
+from .usage_history import InsightYear
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1429,7 +1430,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     async def _fetch_period_usage(
         self, start_date: date | str
     ) -> PeriodUsageAndCosts | None:
-        """Fetch period usage and costs from the API."""
+        """Fetch period usage without logging provider messages or account details."""
         if not self.api.is_authenticated:
             _LOGGER.debug(
                 "Skipping period usage fetch because the client is not authenticated"
@@ -1448,20 +1449,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         except RateLimitException:
             raise
         except AuthException as ex:
-            _LOGGER.warning("Authentication failed while fetching period usage: %s", ex)
+            _LOGGER.warning(
+                "Period usage authentication failed (%s)", type(ex).__name__
+            )
             return None
         except (RequestException, FrankEnergieException, ClientError) as ex:
-            error_msg = str(ex).lower()
-            if "no reading dates" in error_msg:
-                _LOGGER.debug(
-                    "No usage data available yet (typical for none IN_DELIVERY sites): %s",
-                    ex,
-                )
-            else:
-                _LOGGER.debug(
-                    "No period usage data available (normal for none IN_DELIVERY sites): %s",
-                    ex,
-                )
+            _LOGGER.debug("Period usage unavailable (%s)", type(ex).__name__)
             return None
 
     async def _fetch_user_smart_hvac(self, user_data: User) -> None:
@@ -4857,6 +4850,14 @@ class FrankEnergieVehicleCoordinator(FrankEnergieCoordinator):
             raise UpdateFailed(f"Failed to fetch vehicle data: {err}") from err
 
 
+@dataclass(slots=True)
+class _YearCall:
+    """Track active consumers so a cancelled refresh cannot cancel another one."""
+
+    task: asyncio.Task[PeriodUsageAndCosts | None]
+    consumers: int = 0
+
+
 class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
     """Coordinator for monthly statistics and usage, independent of invoices."""
 
@@ -4876,6 +4877,8 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         self._month_insights_site_reference: str | None = None
         self._month_insights_period: str | None = None
         self._usage_lock = asyncio.Lock()
+        self.insight_year: InsightYear | None = None
+        self._year_requests: dict[tuple[str, str], _YearCall] = {}
         _LOGGER.debug("Initializing %s (country_code=%s)", self.name, self.country_code)
         self.settings_coordinator = settings_coordinator
         self.update_interval = timedelta(
@@ -5001,11 +5004,39 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         )
         await self.async_request_refresh()
 
+    async def async_fetch_usage_year(self, year: str) -> PeriodUsageAndCosts | None:
+        """Share concurrent requests for one site and year with the history worker."""
+        site = self.site_reference
+        if not site:
+            return None
+        key = (site, year)
+        pending = self._year_requests.get(key)
+        if pending is None:
+            task = self.config_entry.async_create_task(
+                self.hass,
+                self._fetch_period_usage(year),
+                "Frank Energie annual usage",
+            )
+            pending = _YearCall(task)
+            self._year_requests[key] = pending
+        pending.consumers += 1
+        try:
+            return await asyncio.shield(pending.task)
+        finally:
+            pending.consumers -= 1
+            if not pending.consumers:
+                self._year_requests.pop(key, None)
+                if not pending.task.done():
+                    pending.task.cancel()
+                    await asyncio.gather(pending.task, return_exceptions=True)
+
     async def _async_fetch_optional_insight_usage(
         self, selected_period: str
     ) -> PeriodUsageAndCosts | None:
         """Keep selected-period timeouts from interrupting base statistics."""
         try:
+            if len(selected_period) == 4:
+                return await self.async_fetch_usage_year(selected_period)
             return await self._fetch_period_usage(selected_period)
         except TimeoutError:
             _LOGGER.debug(
@@ -5110,6 +5141,11 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         selected_period = self.insight_period
         selected_site_reference = self.site_reference
         month_insights_period = today.strftime("%Y-%m")
+        stamp = None
+        if len(selected_period) == 4 and selected_site_reference:
+            stamp = InsightYear.capture(
+                self.config_entry, selected_site_reference, selected_period
+            )
 
         try:
             if selected_period == yesterday.isoformat():
@@ -5135,6 +5171,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
                     self._async_fetch_optional_insight_usage(selected_period),
                     self._fetch_month_insights(month_insights_period),
                 )
+            self.insight_year = stamp
             return self._build_statistics_data(
                 data_month_summary=data_month_summary,
                 data_period_usage=data_period_usage,

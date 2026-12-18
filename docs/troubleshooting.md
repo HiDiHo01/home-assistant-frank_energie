@@ -43,9 +43,11 @@ If the problem persists:
 2. A monthly weight requires one full prior calendar year with twelve
    verified monthly volumes in the same unit and a positive annual total.
    A contract that began partway through the year may need more history.
-   Provider access to older years and interval detail can vary. Monthly
-   totals alone leave these entities unavailable. Multi-year availability
-   has yet to be verified on a live account.
+   Provider access to older years and interval detail can vary. If the
+   annual response lacks usable time boundaries, the integration checks
+   individual months over subsequent refreshes. Totals alone cannot
+   establish coverage. You can inspect a year in Insight without changing
+   the profile. A year containing twelve rows may still have missing dates.
 3. Forecasts also require a continuous run of closed months from January
    with a positive combined share. January has no forecast yet. A measured
    zero counts, including a winter month without export.

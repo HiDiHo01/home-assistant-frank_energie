@@ -8,7 +8,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Final
 
 from aiohttp import ClientError
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
@@ -16,7 +16,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from python_frank_energie.exceptions import FrankEnergieException, RateLimitException
 from python_frank_energie.models import DeliverySite, Invoices, PeriodUsageAndCosts
 
-from .const import DATA_DELIVERY_SITE, DATA_INVOICES, DOMAIN
+from .const import (
+    DATA_DELIVERY_SITE,
+    DATA_INSIGHT_PERIOD,
+    DATA_INSIGHT_USAGE,
+    DATA_INVOICES,
+    DOMAIN,
+)
 from .consumption_profile import (
     AMSTERDAM,
     CATEGORIES,
@@ -25,6 +31,7 @@ from .consumption_profile import (
     usage_profile,
     valid_amount,
     verified_volumes,
+    verified_year,
     volume_unit,
 )
 from .helpers import api_maintenance_active, known_site_contracts
@@ -48,17 +55,19 @@ class _Reading:
 
 @dataclass(frozen=True, slots=True)
 class _Month:
-    """Track the last monthly request separately from its verified streams."""
+    """Track the last check separately from its verified streams."""
 
     revision: str
     checked: datetime
     readings: dict[str, _Reading]
+    annual: bool = False
 
     def next_check(self, expected: set[str]) -> datetime:
         """Retry missing streams daily without extending older readings' lifetimes."""
         retry = self.checked + _RETRY
         if not expected.issubset(self.readings):
-            return retry
+            # A gap in a year has not yet had a targeted monthly request.
+            return self.checked + _MIN_INTERVAL if self.annual else retry
         oldest = min(self.readings[kind].verified for kind in expected)
         return max(retry, oldest + _RECHECK)
 
@@ -67,6 +76,7 @@ class _Month:
         return {
             "revision": self.revision,
             "checked": self.checked.isoformat(),
+            "annual": self.annual,
             "volumes": {
                 kind: {
                     "unit": reading.volume.unit,
@@ -132,7 +142,7 @@ def _read_month(raw: object, month: date, now: datetime) -> _Month | None:
         reading = _read_volume(kind, raw["volumes"].get(kind), month, checked)
         if reading is not None:
             readings[kind] = reading
-    return _Month(revision, checked, readings)
+    return _Month(revision, checked, readings, raw.get("annual") is True)
 
 
 def _invoice_months(
@@ -142,7 +152,7 @@ def _invoice_months(
     by_month: dict[date, set[tuple[str, float]]] = {}
     for invoice in invoices.all_periods_invoices:
         start = invoice.StartDate
-        if start.tzinfo is None:
+        if not isinstance(start, datetime) or start.tzinfo is None:
             continue
         month = start.astimezone(AMSTERDAM).date().replace(day=1)
         if month >= period or (
@@ -156,8 +166,57 @@ def _invoice_months(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class InsightYear:
+    """Identify the billing snapshot behind the selected annual Insight data."""
+
+    site: str
+    year: str
+    fetched: datetime
+    revisions: dict[date, str]
+
+    @classmethod
+    def capture(
+        cls, entry: ConfigEntry[FrankEnergieEntryData], site: str, year: str
+    ) -> "InsightYear | None":
+        """Bind annual observations to the active site's closed invoice periods."""
+        owner = getattr(entry, "runtime_data", None)
+        source = getattr(owner, "invoice_coordinator", None)
+        if owner is None or source is None or not source.last_update_success:
+            return None
+        invoices = source.data.get(DATA_INVOICES)
+        delivery = owner.settings_coordinator.data.get(DATA_DELIVERY_SITE)
+        if not isinstance(invoices, Invoices) or not isinstance(delivery, DeliverySite):
+            return None
+        if delivery.reference != site:
+            return None
+        fetched = datetime.now(UTC)
+        period = fetched.astimezone(AMSTERDAM).date().replace(day=1)
+        return cls(site, year, fetched, _invoice_months(invoices, delivery, period))
+
+
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """Bind one SDK request to the exact closed invoice months it may update."""
+
+    period: str
+    revisions: dict[date, str]
+
+    @property
+    def annual(self) -> bool:
+        """Distinguish a year query from an isolated month or correction."""
+        return len(self.period) == 4
+
+    def normalize(self, usage: PeriodUsageAndCosts) -> dict[date, dict[str, Volume]]:
+        """Validate one response in an executor without touching shared state."""
+        if self.annual:
+            return verified_year(usage, int(self.period))
+        month = next(iter(self.revisions))
+        return {month: verified_volumes(usage, month)}
+
+
 class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
-    """Share one optional, bounded monthly fetch across all enabled profiles."""
+    """Share annual requests and targeted repairs across enabled profiles."""
 
     def __init__(
         self, hass: HomeAssistant, entry: ConfigEntry[FrankEnergieEntryData], site: str
@@ -186,6 +245,18 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         self._started = False
         self._loaded = False
         self._export_seen = False
+        # The initial invoice and Insight requests run concurrently. Bind the
+        # first snapshot once both complete, before any subsequent corrections.
+        statistics = self._owner.statistics_coordinator
+        if (
+            entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+            and statistics.insight_year is None
+            and len(statistics.insight_period) == 4
+            and statistics.data.get(DATA_INSIGHT_USAGE) is not None
+        ):
+            statistics.insight_year = InsightYear.capture(
+                entry, site, statistics.insight_period
+            )
 
     @callback
     def async_start(self) -> None:
@@ -314,13 +385,13 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             return None
         return retry or cached.checked
 
-    def _due_month(
+    def _due_request(
         self,
         candidates: dict[date, str],
         period: date,
         now: datetime,
         expected: set[str],
-    ) -> date | None:
+    ) -> _Request | None:
         """Fill the previous year first, then YTD and older years before rechecks."""
         due: list[tuple[datetime, int, date]] = []
         for month, revision in candidates.items():
@@ -331,24 +402,75 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
                 0 if month.year == period.year - 1 else period.year - month.year + 1
             )
             due.append((previous, priority, month))
-        return min(due)[-1] if due else None
+        if not due:
+            return None
+        first = min(due)[-1]
+        batch = {
+            month: candidates[month]
+            for _, _, month in due
+            if month.year == first.year
+            and self._can_batch(month, candidates[month], expected)
+        }
+        annual = _Request(str(first.year), batch)
+        if first in batch and (len(batch) > 1 or self._selected_year(annual, now)):
+            return annual
+        return _Request(first.strftime("%Y-%m"), {first: candidates[first]})
 
-    async def _async_fetch(self, month: date, revision: str, now: datetime) -> None:
-        """Use the shared SDK cooldown and isolate failures from other resources."""
+    def _can_batch(self, month: date, revision: str, expected: set[str]) -> bool:
+        """Group unseen months and routine rechecks, excluding repairs."""
+        cached = self._months.get(month)
+        return cached is None or (
+            cached.revision == revision and expected.issubset(cached.readings)
+        )
+
+    def _selected_year(
+        self, request: _Request, now: datetime
+    ) -> tuple[PeriodUsageAndCosts, datetime] | None:
+        """Check the Insight source, age and exact invoice revisions."""
+        statistics = self._owner.statistics_coordinator
+        stamp = statistics.insight_year
+        data = statistics.data
+        lifetime = self.update_interval or _MIN_INTERVAL
+        if (
+            stamp is None
+            or not statistics.last_update_success
+            or statistics.insight_period != request.period
+            or data.get(DATA_INSIGHT_PERIOD) != request.period
+            or stamp.site != self._site
+            or stamp.year != request.period
+            or not timedelta(0) <= now - stamp.fetched < lifetime
+        ):
+            return None
+        usage = data.get(DATA_INSIGHT_USAGE)
+        if not isinstance(usage, PeriodUsageAndCosts):
+            return None
+        if not request.revisions.items() <= stamp.revisions.items():
+            return None
+        return usage, stamp.fetched
+
+    async def _async_retrieve(
+        self, request: _Request, now: datetime
+    ) -> tuple[PeriodUsageAndCosts, datetime] | None:
+        """Respect the shared cooldown and leave Insight selection unchanged."""
         statistics = self._owner.statistics_coordinator
         self._next_fetch = now + _MIN_INTERVAL
+        if request.annual and (selected := self._selected_year(request, now)):
+            return selected
         try:
             async with asyncio.timeout(20):
-                usage = await statistics.async_api_call(
-                    "period_usage_and_costs",
-                    statistics.api.period_usage_and_costs,
-                    self._site,
-                    month.strftime("%Y-%m"),
-                )
+                if request.annual:
+                    usage = await statistics.async_fetch_usage_year(request.period)
+                else:
+                    usage = await statistics.async_api_call(
+                        "period_usage_and_costs",
+                        statistics.api.period_usage_and_costs,
+                        self._site,
+                        request.period,
+                    )
         except RateLimitException:
             # The shared client already guards the full server deadline.
-            self._retry[month] = self._next_fetch
-            return
+            self._defer(request, self._next_fetch)
+            return None
         except (
             FrankEnergieException,
             ClientError,
@@ -357,15 +479,28 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             TypeError,
         ) as err:
             _LOGGER.debug("Historical usage unavailable (%s)", type(err).__name__)
-            self._retry[month] = now + _RETRY
-            return
+            usage = None
         if not isinstance(usage, PeriodUsageAndCosts):
-            self._retry[month] = now + _RETRY
-            return
-        volumes = await self.hass.async_add_executor_job(verified_volumes, usage, month)
-        if not (enabled := self._enabled_streams()):
-            return
-        checked = datetime.now(UTC)
+            self._defer(request, now + _RETRY)
+            return None
+        return usage, datetime.now(UTC)
+
+    def _defer(self, request: _Request, deadline: datetime) -> None:
+        """Back off the entire batch so a failed year never triggers twelve retries."""
+        for month in request.revisions:
+            self._retry[month] = deadline
+
+    def _merge_month(
+        self,
+        month: date,
+        request: _Request,
+        checked: datetime,
+        volumes: dict[str, Volume],
+        enabled: set[str],
+        omitted: set[str],
+    ) -> None:
+        """Keep the original time of omitted streams on an unchanged bill."""
+        revision = request.revisions[month]
         previous = self._months.get(month)
         readings = {
             kind: _Reading(volume, checked)
@@ -373,13 +508,29 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             if kind in enabled
         }
         if previous is not None and previous.revision == revision:
-            # An omitted category says nothing about an earlier verified value.
-            # A present but invalid category must still fail validation.
             for kind, reading in previous.readings.items():
-                if kind in enabled and getattr(usage, kind) is None:
+                if kind in omitted:
                     readings[kind] = reading
-        self._months[month] = _Month(revision, checked, readings)
+        self._months[month] = _Month(revision, checked, readings, request.annual)
         self._retry.pop(month, None)
+
+    async def _async_fetch(self, request: _Request, now: datetime) -> None:
+        """Recheck site ownership and each invoice after network and executor awaits."""
+        response = await self._async_retrieve(request, now)
+        if response is None:
+            return
+        usage, checked = response
+        volumes = await self.hass.async_add_executor_job(request.normalize, usage)
+        _, current, stale = self._invoice_index()
+        enabled = self._enabled_streams()
+        if stale or not enabled:
+            return
+        omitted = {kind for kind in enabled if getattr(usage, kind) is None}
+        for month, revision in request.revisions.items():
+            if current.get(month) == revision:
+                self._merge_month(
+                    month, request, checked, volumes.get(month, {}), enabled, omitted
+                )
         await self._async_save()
 
     def _profile_for(
@@ -440,7 +591,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         )
 
     async def _async_update_data(self) -> dict[str, ProfileStatus]:
-        """Reconcile the current invoice index and fetch at most one due month."""
+        """Reconcile invoices and process at most one year or month per refresh."""
         if not self._loaded:
             await self._async_restore(datetime.now(UTC))
         period, candidates, stale = self._invoice_index()
@@ -453,9 +604,9 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             and not api_maintenance_active(now)
             and (self._next_fetch is None or now >= self._next_fetch)
         ):
-            month = self._due_month(candidates, period, now, expected)
-            if month is not None:
-                await self._async_fetch(month, candidates[month], now)
+            request = self._due_request(candidates, period, now, expected)
+            if request is not None:
+                await self._async_fetch(request, now)
                 # The independent invoice refresh may have corrected a month in flight.
                 period, candidates, stale = self._invoice_index()
         return self._profiles(candidates, period, stale)
