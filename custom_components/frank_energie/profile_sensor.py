@@ -12,7 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from python_frank_energie.models import DeliverySite, PeriodUsageAndCosts
 
 from .const import DATA_DELIVERY_SITE, DATA_USAGE, SERVICE_NAME_USAGE
-from .consumption_profile import CATEGORIES, next_month, valid_amount
+from .consumption_profile import CATEGORIES, next_month, valid_amount, volume_unit
 from .helpers import service_device_info
 from .usage_history import UsageHistoryCoordinator
 
@@ -127,18 +127,22 @@ def _has_export(usage: object) -> bool:
     if not isinstance(usage, PeriodUsageAndCosts) or usage.feed_in is None:
         return False
     amount = usage.feed_in.usage_total
-    return valid_amount(amount) and amount > 0
+    return (
+        valid_amount(amount)
+        and amount > 0
+        and volume_unit("feed_in", usage.feed_in.unit) is not None
+    )
 
 
-@callback
-def async_setup_usage_profile_sensors(
+async def async_setup_usage_profile_sensors(
     hass: HomeAssistant,
     entry: ConfigEntry[FrankEnergieEntryData],
     async_add_entities: AddEntitiesCallback,
     contracts: set[str] | None,
 ) -> None:
     """Register contracted streams and discover feed-in from measured export."""
-    site = entry.runtime_data.settings_coordinator.data.get(DATA_DELIVERY_SITE)
+    owner = entry.runtime_data
+    site = owner.settings_coordinator.data.get(DATA_DELIVERY_SITE)
     if (
         not contracts
         or not isinstance(site, DeliverySite)
@@ -146,8 +150,11 @@ def async_setup_usage_profile_sensors(
         or site.reference != entry.data.get("site_reference")
     ):
         return
-    statistics = entry.runtime_data.statistics_coordinator
+    statistics = owner.statistics_coordinator
     coordinator = UsageHistoryCoordinator(hass, entry, site.reference)
+    export_seen = (
+        "ELECTRICITY" in contracts and await coordinator.async_restore_export()
+    )
     registered: set[str] = set()
 
     @callback
@@ -163,11 +170,14 @@ def async_setup_usage_profile_sensors(
     @callback
     def discover_feed_in() -> None:
         """Allow a later positive reading to establish site-specific capability."""
-        if "feed_in" in registered or statistics.site_reference != site.reference:
+        if "feed_in" in registered or not coordinator.site_active:
             return
-        if _has_export(statistics.data.get(DATA_USAGE)):
+        if export_seen or _has_export(statistics.data.get(DATA_USAGE)):
+            coordinator.async_note_export()
             add_stream("feed_in")
 
+    if not coordinator.site_active:
+        return
     if "GAS" in contracts:
         add_stream("gas")
     if "ELECTRICITY" in contracts:

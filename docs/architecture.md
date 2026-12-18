@@ -37,7 +37,10 @@ local times, unsupported units, negative volumes or a conflicting reported
 total disqualify that stream. Clock changes are checked on the UTC timeline.
 
 The private, versioned Home Assistant store holds monthly volumes and units,
-check times and fingerprints scoped to the entry and site. Removing the
+check times, fingerprints and a flag for observed export scoped to the entry
+and site. Each monthly fetch retains volumes only for enabled streams.
+A positive daily export can set the flag before a profile is enabled.
+No daily record or raw site identifier is saved. Removing the
 entry deletes the store. See the [rollback instructions](troubleshooting.md#rolling-back-seasonal-usage-history)
 before installing an older version. Only the current runtime may save new results.
 `consumption_profile.py` computes the shares and projections when the
@@ -139,7 +142,9 @@ Home Assistant deletes runtime data during unload. Cooldowns, the Recorder
 import lock and deferred daily import dates therefore live outside
 `entry.runtime_data` in memory. Dates are isolated by entry and site.
 The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
-after a reload. Removing the entry clears this state.
+after a reload. It checks the active coordinator and site again after
+the last Recorder read, before submitting the batch or changing a retry
+date. Removing the entry clears this state.
 
 ## API Layer
 

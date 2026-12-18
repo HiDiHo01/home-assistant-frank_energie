@@ -152,15 +152,52 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         self._next_fetch: datetime | None = None
         self._started = False
         self._loaded = False
+        self._export_seen = False
 
     @callback
     def async_start(self) -> None:
-        """Restore history in the background only once an entity is enabled."""
+        """Start the background backfill only once an entity is enabled."""
         if not self._started:
             self._started = True
+            # Finish attaching the other enabled streams before the first fetch.
             self._entry.async_create_background_task(
-                self.hass, self.async_refresh(), "Frank Energie usage history"
+                self.hass,
+                self.async_refresh(),
+                "Frank Energie usage history",
+                eager_start=False,
             )
+
+    async def async_restore_export(self) -> bool:
+        """Check the selected site's private cache before registering sensors."""
+        try:
+            await self._async_restore(datetime.now(UTC))
+        except UpdateFailed:
+            # Optional history must not block setup of the regular sensors.
+            return False
+        return self._export_seen or any(
+            (volume := month.volumes.get("feed_in")) is not None and volume.amount > 0
+            for month in self._months.values()
+        )
+
+    @callback
+    def async_note_export(self) -> None:
+        """Remember a positive daily reading even before a profile is enabled."""
+        if self._export_seen:
+            return
+        self._export_seen = True
+        if self._loaded:
+            self._entry.async_create_task(
+                self.hass, self._async_save(), "Remember Frank Energie export"
+            )
+
+    @property
+    def site_active(self) -> bool:
+        """Check ownership before adding entities or saving a late result."""
+        try:
+            self._active_site()
+        except UpdateFailed:
+            return False
+        return True
 
     def _active_site(self) -> DeliverySite:
         """Reject a superseded runtime or changed site before using its data."""
@@ -186,6 +223,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         self._loaded = True
         if not isinstance(stored, dict) or stored.get("scope") != self._scope:
             return
+        self._export_seen = self._export_seen or stored.get("export_seen") is True
         months = stored.get("months")
         if not isinstance(months, dict):
             return
@@ -204,8 +242,11 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
 
     async def _async_save(self) -> None:
         """Persist only normalized aggregates, never intervals or invoice details."""
+        if not self.site_active:
+            return
         payload: dict[str, object] = {
             "scope": self._scope,
+            "export_seen": self._export_seen,
             "months": {
                 month.isoformat(): record.serialize()
                 for month, record in self._months.items()
@@ -289,8 +330,14 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             self._retry[month] = now + _RETRY
             return
         volumes = await self.hass.async_add_executor_job(verified_volumes, usage, month)
-        self._active_site()
-        self._months[month] = _Month(revision, datetime.now(UTC), volumes)
+        enabled = self._enabled_streams()
+        if not enabled:
+            return
+        self._months[month] = _Month(
+            revision,
+            datetime.now(UTC),
+            {kind: volume for kind, volume in volumes.items() if kind in enabled},
+        )
         self._retry.pop(month, None)
         await self._async_save()
 

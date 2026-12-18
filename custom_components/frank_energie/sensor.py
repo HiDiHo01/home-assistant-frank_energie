@@ -5882,7 +5882,9 @@ async def async_setup_entry(
     _async_setup_smart_battery_sensors(hass, config_entry, async_add_entities)
     _async_setup_battery_period_sensors(hass, config_entry, async_add_entities)
     async_setup_smart_hvac_sensors(hass, config_entry, async_add_entities)
-    async_setup_usage_profile_sensors(hass, config_entry, async_add_entities, contracts)
+    await async_setup_usage_profile_sensors(
+        hass, config_entry, async_add_entities, contracts
+    )
     _LOGGER.debug("All sensors added for entry: %s", config_entry.entry_id)
 
 

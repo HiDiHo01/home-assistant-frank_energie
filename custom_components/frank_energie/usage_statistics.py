@@ -79,12 +79,17 @@ def remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
     hass.data.get(_IMPORT_STATE_KEY, {}).pop(entry.entry_id, None)
 
 
-def _current_import_owner(entry: ConfigEntry, owner: object | None) -> bool:
-    """Reject a stale coordinator after the entry has published a replacement."""
+def _current_import_owner(
+    entry: ConfigEntry, owner: object | None, site_reference: str
+) -> bool:
+    """Reject a stale coordinator or a replaced site before writing statistics."""
     if owner is None:
         return True
     runtime = getattr(entry, "runtime_data", None)
-    return getattr(runtime, "statistics_coordinator", None) is owner
+    return (
+        getattr(runtime, "statistics_coordinator", None) is owner
+        and entry.data.get("site_reference") == site_reference
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,11 +285,11 @@ async def async_record_period_usage(
         recorder = get_instance(hass)
         async with asyncio.timeout(10), _import_lock(hass, entry):
             # A retired coordinator must never overwrite the replacement's data.
-            if not _current_import_owner(entry, owner):
+            if not _current_import_owner(entry, owner, site_reference):
                 return False
             # Read and queue all series under the same entry-scoped lock.
             await recorder.async_block_till_done()
-            complete = True
+            prepared: list[tuple[StatisticMetaData, list[StatisticData]]] = []
             for metadata, measurements in series:
                 try:
                     previous_sum, recorded = await recorder.async_add_executor_job(
@@ -295,13 +300,16 @@ async def async_record_period_usage(
                         "Unable to read Frank Energie usage history (%s)",
                         type(err).__name__,
                     )
-                    complete = False
                     continue
                 recorded.update(measurements)
-                async_add_external_statistics(
-                    hass, metadata, _cumulative_usage(recorded, previous_sum)
-                )
-            return complete
+                prepared.append((metadata, _cumulative_usage(recorded, previous_sum)))
+            # Reads yield to other tasks. Recheck ownership once before the
+            # synchronous batch so a reload cannot split usage from its costs.
+            if not _current_import_owner(entry, owner, site_reference):
+                return False
+            for metadata, statistics in prepared:
+                async_add_external_statistics(hass, metadata, statistics)
+            return len(prepared) == len(series)
     except (
         HomeAssistantError,
         KeyError,
