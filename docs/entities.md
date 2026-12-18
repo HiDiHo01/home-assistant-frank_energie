@@ -205,8 +205,9 @@ most recent 20 `reference_years`. Every eligible year contributes equally.
 Forecast attributes show the included volume (`actual`), percentage
 (`covered_weight`), inclusive cutoff (`through`) and whether every closed
 month since January is included (`ytd_complete`). All four sensors show the
-most recent successful month verification (`last_verified`) and flag
-pending source failures with `stale`.
+most recent successful month verification for that stream (`last_verified`).
+The `stale` flag indicates a pending source failure or a reading that
+has reached its 30-day recheck deadline.
 
 See the [calculation example](examples.md#seasonal-usage-example) and
 [availability checks](troubleshooting.md#missing-seasonal-usage-estimates).

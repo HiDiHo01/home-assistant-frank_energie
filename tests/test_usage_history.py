@@ -531,8 +531,9 @@ async def test_history_retains_only_enabled_streams(
     assert set(months["2025-01-01"]["volumes"]) == {"electricity"}
 
 
+@pytest.mark.parametrize("gas_only", [False, True])
 async def test_partial_dual_contract_retries_missing_gas_after_one_day(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, gas_only: bool
 ) -> None:
     """Recover gas promptly without treating optional feed-in as mandatory."""
     freezer.move_to(_START)
@@ -557,8 +558,11 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
             return None
         month = date.fromisoformat(f"{period}-01")
         result = monthly_usage(month)
-        if month == first and datetime.now(UTC) < _START + timedelta(days=1):
-            return result
+        if month == first:
+            if datetime.now(UTC) < _START + timedelta(days=1):
+                return result
+            if gas_only:
+                return replace(result, gas=result.electricity, electricity=None)
         return replace(result, gas=result.electricity)
 
     api.period_usage_and_costs.side_effect = usage
@@ -570,6 +574,7 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
     assert set(months["2025-01-01"]["volumes"]) == {"electricity"}
     await _fill(coordinator, freezer)
     original = _state(hass, electricity["weight"]).state
+    verified = _state(hass, electricity["weight"]).attributes["last_verified"]
     assert float(original) == pytest.approx(100 * 28 / 365)
     assert _state(hass, gas.entity_id).state == STATE_UNAVAILABLE
     assert len(_requests(api)) == 12
@@ -583,6 +588,31 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
     freezer.tick(timedelta(days=1))
     await coordinator.async_refresh()
     assert len(_requests(api)) == 13
+    if not gas_only:
+        return
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    coordinator = await _start(hass, entry, api)
+    assert _state(hass, electricity["weight"]).attributes["last_verified"] == verified
+    assert _state(hass, gas.entity_id).attributes["last_verified"] != verified
+    assert len(_requests(api)) == 13
+
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        # A gas-only retry must not reset the electricity recheck deadline.
+        freezer.move_to(_START + timedelta(days=30))
+        await coordinator.async_refresh()
+        assert _requests(api)[-1] == ("test-site", "2025-01")
+        assert len(_requests(api)) == 14
+        assert _state(hass, electricity["weight"]).attributes["stale"] is True
+        assert _state(hass, gas.entity_id).attributes["stale"] is False
+
+        # A different invoice must not inherit the older electricity reading.
+        invoices = api.invoices.return_value.all_periods_invoices
+        invoices[0] = replace(invoices[0], TotalAmount=500)
+        freezer.tick(timedelta(hours=1))
+        await coordinator.async_refresh()
+        assert len(_requests(api)) == 15
+        assert _state(hass, electricity["weight"]).state == STATE_UNAVAILABLE
+        assert float(_state(hass, gas.entity_id).state) == pytest.approx(100 * 31 / 365)
 
 
 @pytest.mark.parametrize("corrected", [True, False])
