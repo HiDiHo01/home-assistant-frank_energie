@@ -35,6 +35,24 @@ If the problem persists:
 2. Reconfigure the integration.
 3. Verify your Frank Energie credentials.
 
+### Missing seasonal usage estimates
+
+1. Check that the selected site has an authenticated contract and the
+   desired profile entities are enabled on the Insight device. Allow time
+   for [history retrieval](update_frequency.md#seasonal-usage-history).
+2. A monthly weight requires one full prior calendar year with twelve
+   verified monthly volumes in the same unit and a positive annual total.
+   A contract that began partway through the year may need more history.
+   Provider access to older years and interval detail can vary. Monthly
+   totals alone leave these entities unavailable. Multi-year availability
+   has yet to be verified on a live account.
+3. Forecasts also require a continuous run of closed months from January
+   with a positive combined share. January has no forecast yet. A measured
+   zero counts, including a winter month without export.
+4. Check `through` and `ytd_complete` before using a projection. If `stale`
+   is true, the last verification time helps identify older inputs. A changed
+   invoice can temporarily invalidate a previously usable year.
+
 ## Tomorrow's Prices Are Missing
 
 This is usually expected behavior.

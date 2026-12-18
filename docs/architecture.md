@@ -21,6 +21,28 @@ rather than displayed as verified values. This deliberately leaves valid zeros
 unavailable and requires an SDK fix before this feature is merge-ready.
 The existing MonthSummary and invoice sensors remain unchanged.
 
+## Seasonal usage history
+
+`usage_history.py` discovers closed months from the selected site's invoice
+start dates. A fingerprint of unique invoice IDs and amounts invalidates a
+changed month. Bill amounts never supply physical usage. A monthly summary
+or a single complete meter day cannot establish full coverage.
+
+The coordinator requests monthly `period_usage_and_costs` through the shared
+SDK client. It checks each stream separately in an executor. The interval
+parser is shared with Recorder. A month needs continuous coverage between
+consecutive local month starts in Europe/Amsterdam, using explicit days,
+hours or quarters. Identical readings count once. Gaps, conflicts, ambiguous
+local times, unsupported units, negative volumes or a conflicting reported
+total disqualify that stream. Clock changes are checked on the UTC timeline.
+
+The private, versioned Home Assistant store holds monthly volumes and units,
+check times and fingerprints scoped to the entry and site. Removing the
+entry deletes the store. Only the current runtime may save new results.
+`consumption_profile.py` computes the shares and projections when the
+calendar or relevant history changes. The sensor platform reads these
+snapshots without changing the existing reporting selection or Recorder import.
+
 ## High-Level Architecture
 
 ```text

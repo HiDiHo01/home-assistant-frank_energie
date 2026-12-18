@@ -178,6 +178,38 @@ These changing snapshots are **not cumulative Energy Dashboard meters**.
 The separate Recorder Energy Dashboard History import is unaffected.
 See [Insight examples](examples.md#insight-selecting-a-day-month-or-year).
 
+### Seasonal usage profiles
+
+Open the **Insight** device under **Settings → Devices & services → Frank
+Energie**. Enable the individual entities you need from the disabled entities
+list. The integration offers these four snapshots for each known electricity
+or gas contract. Electricity feed-in appears separately after a positive
+daily export reading for this site.
+
+| Entity | Meaning |
+| --- | --- |
+| Share this month | Mean historical share of the calendar month's annual usage, in percent |
+| Estimated annual usage | Measured usage since January divided by the historical share of those months |
+| Estimated usage this month | Annual estimate multiplied by this month's share |
+| Estimated remaining usage | Annual estimate minus measured usage through the last included month |
+
+Electricity and export use kWh. Gas uses the latest verified unit, either
+m³ or kWh. The integration never converts between them. The estimates are
+independent of your selected Insight period, prices and provider forecasts.
+They have no cumulative state class and should stay out of energy meter totals.
+
+The share sensor provides all twelve percentages in `monthly_weights`
+(keys `01` to `12`), `first_year`, `year_count`, `excluded_years` and the
+most recent 20 `reference_years`. Every eligible year contributes equally.
+Forecast attributes show the included volume (`actual`), percentage
+(`covered_weight`), inclusive cutoff (`through`) and whether every closed
+month since January is included (`ytd_complete`). All four sensors show the
+most recent successful month verification (`last_verified`) and flag
+pending source failures with `stale`.
+
+See the [calculation example](examples.md#seasonal-usage-example) and
+[availability checks](troubleshooting.md#missing-seasonal-usage-estimates).
+
 ### Cost Entities
 
 Cost entities may include:
