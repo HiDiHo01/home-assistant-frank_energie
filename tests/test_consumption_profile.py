@@ -214,7 +214,8 @@ def test_annual_and_monthly_results_agree(daily: bool) -> None:
         history[date(2025, 1, 1)] = {"electricity": Volume("kWh", 62)}
     profile = usage_profile(actual, "electricity", period)
     assert profile == usage_profile(expected, "electricity", period)
-    assert profile is not None and profile.forecast is not None
+    assert profile is not None
+    assert profile.forecast is not None
     assert profile.forecast.annual == pytest.approx(732)
 
 
