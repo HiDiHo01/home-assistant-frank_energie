@@ -39,12 +39,28 @@ _RETRY: Final = timedelta(days=1)
 
 
 @dataclass(frozen=True, slots=True)
+class _Reading:
+    """Keep the original verification time when another stream is retried."""
+
+    volume: Volume
+    verified: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class _Month:
-    """Hold only a billing fingerprint, verification time and monthly totals."""
+    """Track the last monthly request separately from its verified streams."""
 
     revision: str
     checked: datetime
-    volumes: dict[str, Volume]
+    readings: dict[str, _Reading]
+
+    def next_check(self, expected: set[str]) -> datetime:
+        """Retry missing streams daily without extending older readings' lifetimes."""
+        retry = self.checked + _RETRY
+        if not expected.issubset(self.readings):
+            return retry
+        oldest = min(self.readings[kind].verified for kind in expected)
+        return max(retry, oldest + _RECHECK)
 
     def serialize(self) -> dict[str, object]:
         """Keep raw provider records and identities out of storage."""
@@ -52,8 +68,12 @@ class _Month:
             "revision": self.revision,
             "checked": self.checked.isoformat(),
             "volumes": {
-                kind: {"unit": value.unit, "amount": value.amount}
-                for kind, value in self.volumes.items()
+                kind: {
+                    "unit": reading.volume.unit,
+                    "amount": reading.volume.amount,
+                    "verified": reading.verified.isoformat(),
+                }
+                for kind, reading in self.readings.items()
             },
         }
 
@@ -72,16 +92,29 @@ def usage_history_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, o
     return Store(hass, 1, f"{DOMAIN}_usage_history_{entry_id}", private=True)
 
 
-def _read_volume(kind: str, raw: object) -> Volume | None:
-    """Validate the stored unit and amount before reuse."""
+def _read_volume(
+    kind: str, raw: object, month: date, checked: datetime
+) -> _Reading | None:
+    """Require a verification after the month and no later than its last check."""
     if not isinstance(raw, dict):
         return None
     unit = volume_unit(kind, raw.get("unit"))
     amount = raw.get("amount")
-    return Volume(unit, amount) if unit and valid_amount(amount) else None
+    if not unit or not valid_amount(amount):
+        return None
+    try:
+        # Older records used the request time for every returned stream.
+        verified = datetime.fromisoformat(raw.get("verified", checked.isoformat()))
+        if verified.tzinfo is None or verified > checked:
+            return None
+        if month >= verified.astimezone(AMSTERDAM).date().replace(day=1):
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return _Reading(Volume(unit, amount), verified)
 
 
-def _read_month(raw: object, now: datetime) -> _Month | None:
+def _read_month(raw: object, month: date, now: datetime) -> _Month | None:
     """Reject invalid times or malformed monthly cache records."""
     if not isinstance(raw, dict) or not isinstance(raw.get("volumes"), dict):
         return None
@@ -94,12 +127,12 @@ def _read_month(raw: object, now: datetime) -> _Month | None:
         return None
     if checked.tzinfo is None or checked > now:
         return None
-    volumes = {
-        kind: value
-        for kind in CATEGORIES
-        if (value := _read_volume(kind, raw["volumes"].get(kind))) is not None
-    }
-    return _Month(revision, checked, volumes)
+    readings = {}
+    for kind in CATEGORIES:
+        reading = _read_volume(kind, raw["volumes"].get(kind), month, checked)
+        if reading is not None:
+            readings[kind] = reading
+    return _Month(revision, checked, readings)
 
 
 def _invoice_months(
@@ -175,7 +208,8 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             # Optional history must not block setup of the regular sensors.
             return False
         return self._export_seen or any(
-            (volume := month.volumes.get("feed_in")) is not None and volume.amount > 0
+            (reading := month.readings.get("feed_in")) is not None
+            and reading.volume.amount > 0
             for month in self._months.values()
         )
 
@@ -232,7 +266,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
                 month = date.fromisoformat(key)
             except (TypeError, ValueError):
                 continue
-            value = _read_month(raw, now)
+            value = _read_month(raw, month, now)
             if (
                 value
                 and month.day == 1
@@ -276,8 +310,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         cached = self._months.get(month)
         if cached is None or cached.revision != revision:
             return retry or datetime.min.replace(tzinfo=UTC)
-        interval = _RECHECK if expected.issubset(cached.volumes) else _RETRY
-        if now - cached.checked < interval:
+        if now < cached.next_check(expected):
             return None
         return retry or cached.checked
 
@@ -330,14 +363,22 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             self._retry[month] = now + _RETRY
             return
         volumes = await self.hass.async_add_executor_job(verified_volumes, usage, month)
-        enabled = self._enabled_streams()
-        if not enabled:
+        if not (enabled := self._enabled_streams()):
             return
-        self._months[month] = _Month(
-            revision,
-            datetime.now(UTC),
-            {kind: volume for kind, volume in volumes.items() if kind in enabled},
-        )
+        checked = datetime.now(UTC)
+        previous = self._months.get(month)
+        readings = {
+            kind: _Reading(volume, checked)
+            for kind, volume in volumes.items()
+            if kind in enabled
+        }
+        if previous is not None and previous.revision == revision:
+            # An omitted category says nothing about an earlier verified value.
+            # A present but invalid category must still fail validation.
+            for kind, reading in previous.readings.items():
+                if kind in enabled and getattr(usage, kind) is None:
+                    readings[kind] = reading
+        self._months[month] = _Month(revision, checked, readings)
         self._retry.pop(month, None)
         await self._async_save()
 
@@ -362,21 +403,25 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         for month, revision in candidates.items():
             cached = self._months.get(month)
             history[month] = (
-                cached.volumes if cached and cached.revision == revision else {}
+                {kind: reading.volume for kind, reading in cached.readings.items()}
+                if cached and cached.revision == revision
+                else {}
             )
         output: dict[str, ProfileStatus] = {}
         for kind in self._enabled_streams():
             profile = self._profile_for(history, kind, period)
             if profile is not None:
-                verified = max(
-                    self._months[month].checked
+                verified = [
+                    self._months[month].readings[kind].verified
                     for month, values in history.items()
                     if kind in values and values[kind].unit == profile.unit
-                )
+                ]
                 output[kind] = ProfileStatus(
                     profile,
-                    verified,
-                    stale or bool(self._retry.keys() & candidates.keys()),
+                    max(verified),
+                    stale
+                    or bool(self._retry.keys() & candidates.keys())
+                    or datetime.now(UTC) - min(verified) >= _RECHECK,
                 )
         return output
 

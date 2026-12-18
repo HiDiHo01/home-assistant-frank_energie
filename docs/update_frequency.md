@@ -43,9 +43,11 @@ cooldowns apply.
 Verified months survive a restart. A month with all enabled streams on
 active contracts is checked again after 30 days. A missing enabled stream,
 an empty response or a transient error makes the month eligible after one
-day. Disabled feed-in sensors do not trigger retries. Invoice corrections
-invalidate their month even when they arrive during a request. The current
-month and year are evaluated in Amsterdam time on each refresh.
+day. Disabled feed-in sensors do not trigger retries. When the same invoice
+returns only the missing stream, the other verified readings keep their
+original timestamps and recheck dates. Changed invoices and explicitly
+invalid readings cannot reuse those values. Corrections are checked again
+after a request. The calendar follows Amsterdam time.
 
 Daily and monthly usage requests share the provider's cooldown. The
 integration also honors a typed rate limit wrapped by the SDK in a usage
