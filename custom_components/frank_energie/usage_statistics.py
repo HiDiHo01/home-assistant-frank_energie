@@ -4,8 +4,8 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Final
@@ -39,22 +39,44 @@ _ENERGY_UNIT: Final = UnitOfEnergy.KILO_WATT_HOUR
 _VOLUME_UNIT: Final = UnitOfVolume.CUBIC_METERS
 _COST_UNIT: Final = "EUR"
 _USAGE_UNITS: Final = {"kwh": _ENERGY_UNIT, "m3": _VOLUME_UNIT, "m³": _VOLUME_UNIT}
-_UNIT_CLASSES: Final = {
+_UNIT_CLASSES: Final[dict[str, str]] = {
     _ENERGY_UNIT: EnergyConverter.UNIT_CLASS,
     _VOLUME_UNIT: VolumeConverter.UNIT_CLASS,
 }
-_IMPORT_LOCKS_KEY: Final = f"{DOMAIN}_usage_import_locks"
+_IMPORT_STATE_KEY: Final = f"{DOMAIN}_usage_import_state"
+
+
+@dataclass(slots=True)
+class _ImportState:
+    """Keep the import lock and throttled dates across config entry reloads."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    deferred: dict[str, dict[date, datetime]] = field(default_factory=dict)
+
+
+def _import_state(hass: HomeAssistant, entry: ConfigEntry) -> _ImportState:
+    """Look up the shared Recorder state for one entry."""
+    states: dict[str, _ImportState] = hass.data.setdefault(_IMPORT_STATE_KEY, {})
+    if entry.entry_id not in states:
+        states[entry.entry_id] = _ImportState()
+    return states[entry.entry_id]
 
 
 def _import_lock(hass: HomeAssistant, entry: ConfigEntry) -> asyncio.Lock:
     """Share one Recorder import lock across coordinators for this entry."""
-    locks: dict[str, asyncio.Lock] = hass.data.setdefault(_IMPORT_LOCKS_KEY, {})
-    return locks.setdefault(entry.entry_id, asyncio.Lock())
+    return _import_state(hass, entry).lock
 
 
-def remove_import_lock(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Forget an entry's import lock only when the entry is permanently removed."""
-    hass.data.get(_IMPORT_LOCKS_KEY, {}).pop(entry.entry_id, None)
+def deferred_usage_days(
+    hass: HomeAssistant, entry: ConfigEntry, site_reference: str
+) -> dict[date, datetime]:
+    """Isolate throttled dates and their next eligible attempt by site."""
+    return _import_state(hass, entry).deferred.setdefault(site_reference, {})
+
+
+def remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the lock and deferred dates when an entry is permanently removed."""
+    hass.data.get(_IMPORT_STATE_KEY, {}).pop(entry.entry_id, None)
 
 
 def _current_import_owner(entry: ConfigEntry, owner: object | None) -> bool:
@@ -249,19 +271,20 @@ async def async_record_period_usage(
     now_utc: datetime,
     *,
     owner: object | None = None,
-) -> None:
-    """Import completed hours, serialized across entry reloads and coordinators."""
+) -> bool:
+    """Return whether all available series were queued for this active entry."""
     try:
         series = list(_usage_series(entry, site_reference, usage, now_utc))
         if not series:
-            return
+            return False
         recorder = get_instance(hass)
         async with asyncio.timeout(10), _import_lock(hass, entry):
             # A retired coordinator must never overwrite the replacement's data.
             if not _current_import_owner(entry, owner):
-                return
+                return False
             # Read and queue all series under the same entry-scoped lock.
             await recorder.async_block_till_done()
+            complete = True
             for metadata, measurements in series:
                 try:
                     previous_sum, recorded = await recorder.async_add_executor_job(
@@ -272,11 +295,13 @@ async def async_record_period_usage(
                         "Unable to read Frank Energie usage history (%s)",
                         type(err).__name__,
                     )
+                    complete = False
                     continue
                 recorded.update(measurements)
                 async_add_external_statistics(
                     hass, metadata, _cumulative_usage(recorded, previous_sum)
                 )
+            return complete
     except (
         HomeAssistantError,
         KeyError,
@@ -288,3 +313,4 @@ async def async_record_period_usage(
         _LOGGER.warning(
             "Unable to import Frank Energie usage statistics (%s)", type(err).__name__
         )
+        return False

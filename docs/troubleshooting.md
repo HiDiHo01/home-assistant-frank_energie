@@ -53,6 +53,23 @@ If the problem persists:
    is true, the last verification time helps identify older inputs. A changed
    invoice can temporarily invalidate a previously usable year.
 
+### Rolling back seasonal usage history
+
+Older versions cannot delete the private monthly cache when you remove
+an entry. Upgrading again will not repeat that removal. Make a secure
+backup before downgrading.
+
+- If you plan to remove the entry, do so while the installed version still
+  supports seasonal history. Home Assistant then deletes its cache automatically.
+- To keep the entry, disable the profile entities and privately verify its
+  exact config entry ID. Stop Home Assistant before starting the older
+  version. Remove only `.storage/frank_energie_usage_history_<entry_id>`
+  in your configuration directory, replacing `<entry_id>` with that ID.
+  The cache can be rebuilt after upgrading and enabling the sensors again.
+- If you already removed the entry on an older version, use the same
+  stopped-system cleanup only if you can verify the original ID from a
+  trusted backup. Never guess the ID, use wildcards or edit `core.config_entries`.
+
 ## Tomorrow's Prices Are Missing
 
 This is usually expected behavior.

@@ -39,11 +39,19 @@ refreshes. The previous calendar year comes first, followed by this year's
 closed months and older years. The usual maintenance window and SDK
 cooldowns apply.
 
-Verified months survive a restart and are checked again after 30 days.
-Empty results and transient failures can be retried after a day. Changed
-invoice records invalidate their month at the next history refresh.
-Inactive sensors never start a second backfill. The current month and
-year are evaluated in Amsterdam time on each refresh.
+Verified months survive a restart. A month with all enabled streams on
+active contracts is checked again after 30 days. A missing enabled stream,
+an empty response or a transient error makes the month eligible after one
+day. Disabled feed-in sensors do not trigger retries. Invoice corrections
+invalidate their month even when they arrive during a request. The current
+month and year are evaluated in Amsterdam time on each refresh.
+
+Daily and monthly usage requests share the provider's cooldown. With
+Recorder enabled, the integration remembers daily requests blocked by the
+limit. After the deadline, it fetches yesterday first. Each successful daily
+fetch can then recover one older missed date for Recorder without replacing
+the current Insight values. The queue survives an entry reload and is
+cleared on entry removal or a full Home Assistant restart.
 
 ## Previous-day price history
 

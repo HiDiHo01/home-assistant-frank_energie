@@ -170,9 +170,9 @@ async def async_remove_entry(
     await price_cache_store(hass, entry.entry_id).async_remove()
     await usage_history_store(hass, entry.entry_id).async_remove()
     remove_rate_limit_state(hass, entry.entry_id)
-    from .usage_statistics import remove_import_lock
+    from .usage_statistics import remove_import_state
 
-    remove_import_lock(hass, entry)
+    remove_import_state(hass, entry)
 
 
 def _is_unused_service_device(
