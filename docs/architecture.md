@@ -28,17 +28,31 @@ start dates. A fingerprint of unique invoice IDs and amounts invalidates a
 changed month. Bill amounts never supply physical usage. A monthly summary
 or a single complete meter day cannot establish full coverage.
 
-The coordinator requests monthly `period_usage_and_costs` through the shared
-SDK client. It checks each stream separately in an executor. The interval
-parser is shared with Recorder. A month needs continuous coverage between
-consecutive local month starts in Europe/Amsterdam, using explicit days,
-hours or quarters. Identical readings count once. Gaps, conflicts, ambiguous
-local times, unsupported units, negative volumes or a conflicting reported
-total disqualify that stream. Clock changes are checked on the UTC timeline.
+The optional history coordinator groups closed invoice months by calendar
+year. It can reuse a fresh annual Insight result for the same entry, site,
+year and invoice revisions. Concurrent consumers share one SDK request.
+The worker uses the typed data behind the `electricity.items`, `gas.items`
+and `feed_in.items` attributes without reading sensor states, changing the
+Insight period or writing intervals to Recorder.
+
+An executor groups readings by their local start month in Europe/Amsterdam.
+A row can cover a month only when explicit boundaries span exactly one
+local calendar month. Otherwise the worker checks continuous days, hours
+or quarters on the UTC timeline. This accounts for both clock changes.
+Identical readings count once. Gaps, conflicts, ambiguous local times,
+invalid amounts and incompatible units prevent verification of the
+affected month. Missing months can be fetched individually using `YYYY-MM`.
+
+The worker compares a supplied usage total with the sum for the same
+complete request period, using relative and absolute tolerances of
+`1e-9`. A conflicting annual total invalidates that stream for the
+year. An incomplete year can still supply individually verified closed
+months. Annual totals are never divided among months. Monetary amounts
+have no effect on physical usage.
 
 The private, versioned Home Assistant store holds monthly volumes and units,
 check times, fingerprints and a flag for observed export scoped to the entry
-and site. Each monthly fetch retains volumes only for enabled streams.
+and site. Each fetch retains volumes only for enabled streams.
 A positive daily export can set the flag before a profile is enabled.
 No daily record or raw site identifier is saved. Removing the
 entry deletes the store. See the [rollback instructions](troubleshooting.md#rolling-back-seasonal-usage-history)

@@ -80,48 +80,76 @@ def valid_amount(value: object) -> TypeGuard[float]:
     )
 
 
+type _Intervals = dict[tuple[datetime, datetime], float]
+# Allow two copies of every quarter in a leap year, including a repeated hour.
+_MAX_YEAR_ROWS: Final = 2 * 366 * 96
+
+
 def _valid_interval(start: datetime, end: datetime, item: UsageItem) -> bool:
-    """Recognize aligned quarters, hours and explicitly bounded whole local days."""
+    """Require aligned quarters, hours, explicit local days or whole calendar months."""
     if end - start in _STEPS:
         return not (start.minute % 15 or start.second or start.microsecond)
     if item.till_time not in {"24:00", "24:00:00"}:
         # Clock-only midnight to midnight has no explicit end date.
-        datetime.fromisoformat(item.till_time)
+        try:
+            datetime.fromisoformat(item.till_time)
+        except ValueError:
+            return False
     local_start = start.astimezone(AMSTERDAM)
     local_end = end.astimezone(AMSTERDAM)
-    return (
-        local_start.time() == local_end.time() == time.min
-        and local_end.date() - local_start.date() == timedelta(days=1)
+    if local_start.time() != time.min or local_end.time() != time.min:
+        return False
+    first = local_start.date()
+    last = local_end.date()
+    return last - first == timedelta(days=1) or (
+        first.day == 1 and last == next_month(first)
     )
 
 
-def _validated_intervals(
+def _add_interval(
+    intervals: _Intervals,
+    kind: str,
+    unit: str,
+    item: UsageItem,
+    start: datetime,
+    end: datetime,
+) -> bool:
+    """Count exact duplicates once and reject inconsistent readings."""
+    if not valid_amount(item.usage) or volume_unit(kind, item.unit) != unit:
+        return False
+    if not _valid_interval(start, end, item):
+        return False
+    return intervals.setdefault((start, end), item.usage) == item.usage
+
+
+def _group_intervals(
     kind: str, items: list[UsageItem], unit: str
-) -> dict[tuple[datetime, datetime], float] | None:
-    """Deduplicate identical readings and reject conflicting or invalid rows."""
-    intervals: dict[tuple[datetime, datetime], float] = {}
+) -> dict[date, _Intervals]:
+    """Group once by local start month and isolate invalid rows with known dates."""
+    groups: dict[date, _Intervals] = {}
+    invalid: set[date] = set()
     for item in items:
         if not isinstance(item, UsageItem):
-            return None
-        if not valid_amount(item.usage) or volume_unit(kind, item.unit) != unit:
-            return None
-        start, end = usage_bounds(item)
-        if start is None or end is None or not _valid_interval(start, end, item):
-            return None
-        if intervals.setdefault((start, end), item.usage) != item.usage:
-            return None
+            return {}
+        try:
+            start, end = usage_bounds(item)
+        except (OverflowError, TypeError, ValueError):
+            start = end = None
+        if start is None or end is None:
+            # A row without even an identifiable month invalidates this stream.
+            invalid.add(date.fromisoformat(item.date).replace(day=1))
+            continue
+        month = start.astimezone(AMSTERDAM).date().replace(day=1)
+        intervals = groups.setdefault(month, {})
+        if not _add_interval(intervals, kind, unit, item, start, end):
+            invalid.add(month)
+    for month in invalid:
+        groups[month] = {}
+    return groups
 
-    return intervals
 
-
-def _monthly_volume(kind: str, category: EnergyCategory, month: date) -> Volume | None:
-    """Cover exactly the requested month once, regardless of provider item order."""
-    unit = volume_unit(kind, category.unit)
-    if unit is None or not category.items:
-        return None
-    intervals = _validated_intervals(kind, category.items, unit)
-    if not intervals:
-        return None
+def _monthly_volume(intervals: _Intervals, unit: str, month: date) -> Volume | None:
+    """Cover exactly one local month on the UTC timeline, including DST changes."""
     cursor = datetime.combine(month, time.min, AMSTERDAM).astimezone(UTC)
     for start, end in sorted(intervals):
         if start != cursor:
@@ -131,29 +159,64 @@ def _monthly_volume(kind: str, category: EnergyCategory, month: date) -> Volume 
         UTC
     ):
         return None
-    amount = fsum(intervals.values())
+    return Volume(unit, fsum(intervals.values()))
+
+
+def _period_volumes(
+    kind: str, category: EnergyCategory, year: int, month: date | None
+) -> dict[date, Volume]:
+    """Check a reported total only against the same complete request period."""
+    unit = volume_unit(kind, category.unit)
+    rows = category.items
+    if not unit or not isinstance(rows, list) or not 0 < len(rows) <= _MAX_YEAR_ROWS:
+        return {}
+    groups = _group_intervals(kind, rows, unit)
+    if any(key.year != year or (month is not None and month != key) for key in groups):
+        return {}
+    volumes = {
+        key: volume
+        for key, intervals in groups.items()
+        if (volume := _monthly_volume(intervals, unit, key)) is not None
+    }
     total = category.usage_total
-    if total is not None and (
-        not valid_amount(total) or not isclose(amount, total, abs_tol=1e-9)
-    ):
-        return None
-    return Volume(unit, amount)
+    if total is not None:
+        if not valid_amount(total):
+            return {}
+        if len(volumes) == (1 if month else 12):
+            amount = fsum(volume.amount for volume in volumes.values())
+            if not isclose(amount, total, abs_tol=1e-9):
+                return {}
+    return volumes
 
 
-def verified_volumes(usage: PeriodUsageAndCosts, month: date) -> dict[str, Volume]:
-    """Validate each physical stream independently, ignoring invoice and price amounts."""
-    volumes: dict[str, Volume] = {}
+def _verified_period(
+    usage: PeriodUsageAndCosts, year: int, month: date | None
+) -> dict[date, dict[str, Volume]]:
+    """Keep usage independent of prices and isolate malformed provider streams."""
+    result: dict[date, dict[str, Volume]] = {}
     for kind in CATEGORIES:
         category = getattr(usage, kind)
         if not isinstance(category, EnergyCategory):
             continue
         try:
-            volume = _monthly_volume(kind, category, month)
+            volumes = _period_volumes(kind, category, year, month)
         except (OverflowError, TypeError, ValueError):
             continue
-        if volume is not None:
-            volumes[kind] = volume
-    return volumes
+        for key, value in volumes.items():
+            result.setdefault(key, {})[kind] = value
+    return result
+
+
+def verified_year(
+    usage: PeriodUsageAndCosts, year: int
+) -> dict[date, dict[str, Volume]]:
+    """Return only verified months, leaving gaps for targeted retrieval."""
+    return _verified_period(usage, year, None)
+
+
+def verified_volumes(usage: PeriodUsageAndCosts, month: date) -> dict[str, Volume]:
+    """Validate a targeted monthly response, including its own usage total."""
+    return _verified_period(usage, month.year, month).get(month, {})
 
 
 def _year_weights(months: Mapping[date, float], year: int) -> tuple[float, ...] | None:

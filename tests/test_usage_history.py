@@ -22,7 +22,14 @@ from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.frank_energie import FrankEnergieEntryData
-from custom_components.frank_energie.const import DATA_INVOICES, DATA_USAGE, DOMAIN
+from custom_components.frank_energie.const import (
+    CONF_INSIGHT_PERIOD,
+    DATA_INSIGHT_PERIOD,
+    DATA_INSIGHT_USAGE,
+    DATA_INVOICES,
+    DATA_USAGE,
+    DOMAIN,
+)
 from custom_components.frank_energie.consumption_profile import AMSTERDAM
 from custom_components.frank_energie.usage_history import (
     UsageHistoryCoordinator,
@@ -30,7 +37,7 @@ from custom_components.frank_energie.usage_history import (
 )
 from custom_components.frank_energie.usage_statistics import deferred_usage_days
 
-from .test_consumption_profile import monthly_usage
+from .test_consumption_profile import annual_usage, monthly_usage
 from .test_contract_support import _api_for_contracts
 from .test_usage_statistics import _category, _entry, _history, _reading, _setup
 
@@ -55,7 +62,9 @@ def _api(contracts: tuple[str, ...] = ("ELECTRICITY",)) -> AsyncMock:
     )
 
     def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
-        """Return monthly readings independently of the selected Insight day."""
+        """Return annual or monthly readings independently of the Insight day."""
+        if len(period) == 4:
+            return annual_usage(int(period))
         if len(period) != 7:
             return None
         return monthly_usage(date.fromisoformat(f"{period}-01"))
@@ -65,11 +74,11 @@ def _api(contracts: tuple[str, ...] = ("ELECTRICITY",)) -> AsyncMock:
 
 
 def _requests(api: AsyncMock) -> list[tuple[str, str]]:
-    """Ignore regular daily usage traffic when checking the monthly call budget."""
+    """Ignore regular daily usage traffic when checking annual and monthly calls."""
     return [
         request.args
         for request in api.period_usage_and_costs.await_args_list
-        if len(request.args[1]) == 7
+        if len(request.args[1]) in (4, 7)
     ]
 
 
@@ -122,10 +131,9 @@ async def _start(
 async def _fill(
     coordinator: UsageHistoryCoordinator, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Advance the clock by one normal interval for each remaining closed month."""
-    for _ in range(12):
-        freezer.tick(timedelta(hours=1))
-        await coordinator.async_refresh()
+    """Advance one interval for the remaining closed January after the full year."""
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
 
 
 @pytest.mark.parametrize(
@@ -183,6 +191,9 @@ async def test_feed_in_discovery_survives_zero_export_only_for_the_same_site(
 
     def usage(site: str, period: str) -> PeriodUsageAndCosts:
         """Report a zero day and return independent, complete export months."""
+        if len(period) == 4:
+            year = annual_usage(int(period))
+            return replace(year, feed_in=year.electricity)
         if len(period) != 7:
             return replace(zero, feed_in=zero.electricity)
         month = monthly_usage(date.fromisoformat(f"{period}-01"))
@@ -212,7 +223,7 @@ async def test_feed_in_discovery_survives_zero_export_only_for_the_same_site(
         freezer.tick(timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1))
         async_fire_time_changed(hass, datetime.now(UTC))
         await hass.async_block_till_done(wait_background_tasks=True)
-    assert _requests(api) == [("test-site", "2025-01")]
+    assert _requests(api) == [("test-site", "2025")]
     assert await hass.config_entries.async_unload(entry.entry_id)
     coordinator = await _start(hass, entry, api)
     await _fill(coordinator, freezer)
@@ -226,14 +237,14 @@ async def test_feed_in_discovery_survives_zero_export_only_for_the_same_site(
     await store.async_save(cached)
     await _start(hass, entry, api)
     assert _state(hass, entity_id).state == original
-    assert len(_requests(api)) == 13
+    assert len(_requests(api)) == 2
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "site_reference": "other-site"}
     )
     await _start(hass, entry, api)
-    assert len(_requests(api)) == 13
+    assert len(_requests(api)) == 2
     state = hass.states.get(entity_id)
     assert state is None or state.state == STATE_UNAVAILABLE
 
@@ -249,13 +260,14 @@ async def test_profile_backfill_and_restore(
     coordinator = await _start(hass, entry, api)
     stats = entry.runtime_data.statistics_coordinator
     selected = stats.insight_period
-    assert _state(hass, entity_ids["weight"]).state == STATE_UNAVAILABLE
+    assert float(_state(hass, entity_ids["weight"]).state) == pytest.approx(
+        100 * 28 / 365
+    )
+    assert _state(hass, entity_ids["annual"]).state == STATE_UNAVAILABLE
     await asyncio.gather(coordinator.async_refresh(), coordinator.async_refresh())
-    assert _requests(api) == [("test-site", "2025-01")]
+    assert _requests(api) == [("test-site", "2025")]
     await _fill(coordinator, freezer)
-    assert _requests(api) == [
-        ("test-site", f"2025-{month:02}") for month in range(1, 13)
-    ] + [("test-site", "2026-01")]
+    assert _requests(api) == [("test-site", "2025"), ("test-site", "2026-01")]
     assert stats.insight_period == selected
     expected = {
         "weight": 100 * 28 / 365,
@@ -287,7 +299,7 @@ async def test_profile_backfill_and_restore(
     )
     assert await hass.config_entries.async_unload(entry.entry_id)
     await _start(hass, entry, api)
-    assert len(_requests(api)) == 13
+    assert len(_requests(api)) == 2
     assert float(_state(hass, entity_ids["annual"]).state) == pytest.approx(365)
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
@@ -408,10 +420,14 @@ async def test_cache_scope_and_invalid_rows(
     assert original is not None
     assert await hass.config_entries.async_unload(entry.entry_id)
     await store.async_save({**original, "scope": "other-site"})
+    # A failed year fetch must leave foreign data unavailable.
+    api.period_usage_and_costs.side_effect = None
+    api.period_usage_and_costs.return_value = None
     await _start(hass, entry, api)
     assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
-    assert _requests(api)[-1] == ("test-site", "2025-01")
+    assert _requests(api)[-1] == ("test-site", "2025")
     assert await hass.config_entries.async_unload(entry.entry_id)
+    api.period_usage_and_costs.side_effect = _api().period_usage_and_costs.side_effect
     months = original["months"]
     assert isinstance(months, dict)
     months["bad"] = []
@@ -466,7 +482,7 @@ async def test_history_cancellation_preserves_verified_cache(
 
     async def hold_request(site: str, period: str) -> None:
         """Block this request until the caller cancels its actual task."""
-        assert (site, period) == ("test-site", "2025-02")
+        assert (site, period) == ("test-site", "2026-01")
         if signal_start:
             started.set()
         async with asyncio.timeout(5):
@@ -514,13 +530,13 @@ async def test_history_retains_only_enabled_streams(
     entry = _entry(hass)
     api = _api(("ELECTRICITY", "GAS"))
     _enable(hass, entry)
-    month = monthly_usage(date(2025, 1, 1))
+    year = annual_usage(2025)
 
     def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
-        """Supply three valid streams together for the monthly request."""
-        if len(period) != 7:
+        """Supply three valid streams together for the annual request."""
+        if period != "2025":
             return None
-        return replace(month, gas=month.electricity, feed_in=month.electricity)
+        return replace(year, gas=year.electricity, feed_in=year.electricity)
 
     api.period_usage_and_costs.side_effect = usage
     await _start(hass, entry, api)
@@ -554,6 +570,13 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
 
     def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
         """Supply gas only after the provider has corrected the missing month."""
+        if period == "2025":
+            year = annual_usage(2025)
+            assert year.electricity
+            if datetime.now(UTC) >= _START + timedelta(days=30):
+                return replace(year, gas=year.electricity, electricity=None)
+            gas_rows = year.electricity.items[:-1]
+            return replace(year, gas=replace(year.electricity, items=gas_rows))
         if len(period) != 7:
             return None
         month = date.fromisoformat(f"{period}-01")
@@ -572,12 +595,11 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
     months = cached["months"]
     assert isinstance(months, dict)
     assert set(months["2025-01-01"]["volumes"]) == {"electricity"}
-    await _fill(coordinator, freezer)
     original = _state(hass, electricity["weight"]).state
     verified = _state(hass, electricity["weight"]).attributes["last_verified"]
     assert float(original) == pytest.approx(100 * 28 / 365)
     assert _state(hass, gas.entity_id).state == STATE_UNAVAILABLE
-    assert len(_requests(api)) == 12
+    assert _requests(api) == [("test-site", "2025")]
 
     freezer.move_to(_START + timedelta(days=1))
     await coordinator.async_refresh()
@@ -587,21 +609,21 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
 
     freezer.tick(timedelta(days=1))
     await coordinator.async_refresh()
-    assert len(_requests(api)) == 13
+    assert len(_requests(api)) == 2
     if not gas_only:
         return
     assert await hass.config_entries.async_unload(entry.entry_id)
     coordinator = await _start(hass, entry, api)
     assert _state(hass, electricity["weight"]).attributes["last_verified"] == verified
     assert _state(hass, gas.entity_id).attributes["last_verified"] != verified
-    assert len(_requests(api)) == 13
+    assert len(_requests(api)) == 2
 
     with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
         # A gas-only retry must not reset the electricity recheck deadline.
         freezer.move_to(_START + timedelta(days=30))
         await coordinator.async_refresh()
-        assert _requests(api)[-1] == ("test-site", "2025-01")
-        assert len(_requests(api)) == 14
+        assert _requests(api)[-1] == ("test-site", "2025")
+        assert len(_requests(api)) == 3
         assert _state(hass, electricity["weight"]).attributes["stale"] is True
         assert _state(hass, gas.entity_id).attributes["stale"] is False
 
@@ -610,7 +632,7 @@ async def test_partial_dual_contract_retries_missing_gas_after_one_day(
         invoices[0] = replace(invoices[0], TotalAmount=500)
         freezer.tick(timedelta(hours=1))
         await coordinator.async_refresh()
-        assert len(_requests(api)) == 15
+        assert len(_requests(api)) == 4
         assert _state(hass, electricity["weight"]).state == STATE_UNAVAILABLE
         assert float(_state(hass, gas.entity_id).state) == pytest.approx(100 * 31 / 365)
 
@@ -685,7 +707,7 @@ async def test_history_cooldown_replays_missed_recorder_day_after_midnight(
     def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
         """Have the optional backfill initiate a cooldown across midnight."""
         assert site == "test-site"
-        if len(period) == 7:
+        if len(period) in (4, 7):
             if days == ["2026-07-18"]:
                 raise RateLimitException("PeriodUsageAndCosts", retry_after=26 * 3600)
             return None
@@ -766,3 +788,247 @@ async def test_replaced_replay_leaves_recorder_and_retry_date_untouched(
         assert (metadata, pending) == ({}, {missed.date(): missed})
     finally:
         entry.runtime_data = owner
+
+
+@pytest.mark.parametrize("selected", ["2025", "2024", "2025-03"])
+async def test_history_reuses_only_the_matching_annual_insight(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, selected: str
+) -> None:
+    """An existing annual result costs no extra call and selection remains intact."""
+    freezer.move_to(_START)
+    api = _api()
+    api.invoices.return_value = Invoices([_invoice(2025, i) for i in range(1, 13)])
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_INSIGHT_PERIOD: selected}
+    )
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    expected = [("test-site", selected)]
+    if selected != "2025":
+        expected.append(("test-site", "2025"))
+    assert _requests(api) == expected
+    assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 28 / 365)
+    assert stats.data[DATA_INSIGHT_PERIOD] == stats.insight_period == selected
+    original = stats.data[DATA_INSIGHT_USAGE]
+    assert isinstance(original, PeriodUsageAndCosts)
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    assert _requests(api) == expected
+    assert stats.data[DATA_INSIGHT_USAGE] is original
+
+
+async def test_three_years_three_requests_and_one_corrected_invoice(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Fill all closed years once and replace only a corrected January."""
+    freezer.move_to(_START)
+    api = _api()
+    records = [_invoice(y, m) for y in range(2023, 2026) for m in range(1, 13)]
+    api.invoices.return_value = Invoices(records)
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    for _ in range(2):
+        freezer.tick(timedelta(hours=1))
+        await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", str(year)) for year in (2025, 2024, 2023)]
+    before = _state(hass, ids["weight"])
+    assert before.attributes["reference_years"] == [2023, 2024, 2025]
+    assert float(before.state) == pytest.approx(100 * (28 / 365 * 2 + 29 / 366) / 3)
+    records[0] = replace(records[0], TotalAmount=999)
+    api.period_usage_and_costs.side_effect = None
+    api.period_usage_and_costs.return_value = monthly_usage(date(2023, 1, 1), 2)
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    assert _requests(api)[-1] == ("test-site", "2023-01")
+    assert len(_requests(api)) == 4
+    after = _state(hass, ids["weight"])
+    assert float(after.state) == pytest.approx(
+        100 * (28 / 396 + 29 / 366 + 28 / 365) / 3
+    )
+
+
+async def test_single_gap_in_two_streams_needs_only_one_month(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """An incomplete year survives restart and both streams share the targeted call."""
+    freezer.move_to(_START)
+    api = _api(("ELECTRICITY", "GAS"))
+    api.invoices.return_value = Invoices([_invoice(2025, i) for i in range(1, 13)])
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+    gas = er.async_get(hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_usage_profile_gas_weight",
+        config_entry=entry,
+        suggested_object_id="gas_weight",
+    )
+    year = annual_usage(2025, daily=True)
+    assert year.electricity
+    rows = [item for item in year.electricity.items if item.date != "2025-07-14"]
+    partial = replace(year.electricity, items=rows)
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Leave one day missing in July, then supply a complete July."""
+        if period == "2025":
+            return replace(year, electricity=partial, gas=partial)
+        if period == "2025-07":
+            full = monthly_usage(date(2025, 7, 1))
+            return replace(full, gas=full.electricity)
+        return None
+
+    api.period_usage_and_costs.side_effect = usage
+    await _start(hass, entry, api)
+    assert _requests(api) == [("test-site", "2025")]
+    assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
+    assert _state(hass, gas.entity_id).state == STATE_UNAVAILABLE
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.tick(timedelta(hours=1))
+    coordinator = await _start(hass, entry, api)
+    for entity_id in (ids["weight"], gas.entity_id):
+        assert float(_state(hass, entity_id).state) == pytest.approx(100 * 28 / 365)
+    freezer.tick(timedelta(days=1))
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2025"), ("test-site", "2025-07")]
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, RequestException])
+async def test_year_failure_waits_before_retrying_the_year(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    failure: type[Exception],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Do not fan out a failed annual request or leak the provider message."""
+    freezer.move_to(_START)
+    api = _api()
+    api.invoices.return_value = Invoices([_invoice(2025, i) for i in range(1, 13)])
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+
+    def usage(site: str, period: str) -> None:
+        """Fail only annual history and allow normal daily usage to complete."""
+        if len(period) == 4:
+            raise failure("private-yearly-message")
+
+    api.period_usage_and_costs.side_effect = usage
+    coordinator = await _start(hass, entry, api)
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2025")]
+    assert "private-yearly-message" not in caplog.text
+    assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
+    assert entry.runtime_data.statistics_coordinator.last_update_success
+    freezer.tick(timedelta(days=1))
+    api.period_usage_and_costs.side_effect = _api().period_usage_and_costs.side_effect
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2025")] * 2
+    assert _state(hass, ids["weight"]).attributes["reference_years"] == [2025]
+
+
+@pytest.mark.parametrize("selected", [False, True])
+async def test_current_year_uses_only_closed_billed_months(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    selected: bool,
+) -> None:
+    """Ignore future and open months even if a response includes a whole year."""
+    freezer.move_to("2026-03-15T10:00:00Z")
+    api = _api()
+    api.invoices.return_value = Invoices([_invoice(2026, i) for i in range(1, 13)])
+    entry = _entry(hass)
+    if selected:
+        hass.config_entries.async_update_entry(
+            entry, options={CONF_INSIGHT_PERIOD: "2026"}
+        )
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    assert _requests(api) == [("test-site", "2026")]
+    assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
+    saved = await usage_history_store(hass, entry.entry_id).async_load()
+    assert saved is not None and isinstance(saved["months"], dict)
+    assert set(saved["months"]) == {"2026-01-01", "2026-02-01"}
+    freezer.move_to("2026-04-01T10:00:00Z")
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2026"), ("test-site", "2026-03")]
+
+
+async def test_changed_invoice_during_annual_fetch_retries_only_that_month(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep eleven unaffected months when a bill changes before the year returns."""
+    freezer.move_to(_START)
+    api = _api()
+    records = [_invoice(2025, i) for i in range(1, 13)]
+    api.invoices.return_value = Invoices(records)
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Correct March while the old annual response is in flight."""
+        if period == "2025":
+            records[2] = replace(records[2], TotalAmount=700)
+            return annual_usage(2025)
+        if period == "2025-03":
+            return monthly_usage(date(2025, 3, 1), 2)
+        return None
+
+    api.period_usage_and_costs.side_effect = usage
+    coordinator = await _start(hass, entry, api)
+    saved = await usage_history_store(hass, entry.entry_id).async_load()
+    assert saved is not None and isinstance(saved["months"], dict)
+    assert len(saved["months"]) == 11 and "2025-03-01" not in saved["months"]
+    assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2025"), ("test-site", "2025-03")]
+    assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 28 / 396)
+
+
+async def test_shared_annual_fetch_survives_one_cancelled_consumer(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Share one in-flight SDK call and release it after the last consumer exits."""
+    freezer.move_to(_START)
+    api = _api()
+    entry = _entry(hass)
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    release = asyncio.Event()
+    started = asyncio.Event()
+    year = annual_usage(2025)
+
+    async def hold(site: str, period: str) -> PeriodUsageAndCosts:
+        """Wait for the other consumer to join with a bounded lifetime."""
+        started.set()
+        async with asyncio.timeout(5):
+            await release.wait()
+        return year
+
+    api.period_usage_and_costs.side_effect = hold
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        first = hass.async_create_task(
+            stats.async_fetch_usage_year("2025"), eager_start=True
+        )
+        other = hass.async_create_task(
+            stats._async_fetch_optional_insight_usage("2025"), eager_start=True
+        )
+        try:
+            async with asyncio.timeout(3):
+                await started.wait()
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                release.set()
+                assert await other is year
+        finally:
+            release.set()
+            for task in (first, other):
+                task.cancel()
+            await asyncio.gather(first, other, return_exceptions=True)
+    assert _requests(api) == [("test-site", "2025")]
+    assert await stats.async_fetch_usage_year("2025") is year
+    assert _requests(api) == [("test-site", "2025")] * 2

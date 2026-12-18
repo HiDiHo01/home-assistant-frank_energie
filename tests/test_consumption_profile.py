@@ -13,6 +13,7 @@ from custom_components.frank_energie.consumption_profile import (
     next_month,
     usage_profile,
     verified_volumes,
+    verified_year,
 )
 
 
@@ -169,3 +170,85 @@ def test_incomplete_ambiguous_and_incompatible_usage_is_missing() -> None:
         assert not verified_volumes(usage, month)
     usage.electricity = replace(source, usage_total=10)
     assert not verified_volumes(usage, month)
+
+
+def annual_usage(year: int, *, daily: bool = False) -> PeriodUsageAndCosts:
+    """Parse an SDK response with explicit local month bounds or daily readings."""
+    rows = []
+    current = date(year, 1, 1)
+    while current.year == year:
+        end = current + timedelta(days=1) if daily else next_month(current)
+        rows.append(
+            {
+                "date": current.isoformat(),
+                "from": datetime.combine(current, time.min, AMSTERDAM).isoformat(),
+                "till": datetime.combine(end, time.min, AMSTERDAM).isoformat(),
+                "usage": (end - current).days,
+                "costs": current.month * -0.5,
+                "unit": "kWh",
+            }
+        )
+        current = end
+    category = {
+        "unit": "kWh",
+        "items": list(reversed(rows)),
+        "usageTotal": (current - date(year, 1, 1)).days,
+    }
+    data = {"_id": "opaque", "electricity": category}
+    usage = PeriodUsageAndCosts.from_dict({"data": {"periodUsageAndCosts": data}})
+    assert usage is not None
+    return usage
+
+
+@pytest.mark.parametrize("daily", [False, True])
+def test_annual_and_monthly_results_agree(daily: bool) -> None:
+    """Keep leap day, DST and identical physical profiles despite different prices."""
+    actual = verified_year(annual_usage(2024, daily=daily), 2024)
+    expected = {}
+    for number in range(1, 13):
+        month = date(2024, number, 1)
+        expected[month] = verified_volumes(monthly_usage(month), month)
+    assert actual == expected
+    period = date(2025, 2, 1)
+    for history in (actual, expected):
+        history[date(2025, 1, 1)] = {"electricity": Volume("kWh", 62)}
+    profile = usage_profile(actual, "electricity", period)
+    assert profile == usage_profile(expected, "electricity", period)
+    assert profile is not None and profile.forecast is not None
+    assert profile.forecast.annual == pytest.approx(732)
+
+
+def test_annual_gaps_are_local_and_totals_have_year_scope() -> None:
+    """A missing or invalid row affects its month, a conflicting total its stream."""
+    usage = annual_usage(2025)
+    source = usage.electricity
+    assert source
+    rows = source.items
+    usage.gas = replace(source, usage_total=999)
+    usage.feed_in = replace(source, usage_total=0, items=[])
+    usage.electricity = replace(source, items=[*rows[:-1], rows[1]])
+    result = verified_year(usage, 2025)
+    assert result == {
+        date(2025, month, 1): {"electricity": Volume("kWh", amount)}
+        for month, amount in enumerate(
+            [28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31], start=2
+        )
+    }
+    usage.electricity = replace(source, items=[*rows, replace(rows[-1], usage=99)])
+    assert verified_year(usage, 2025) == result
+    assert not verified_year(usage, 2024)
+
+
+def test_annual_rows_require_unambiguous_calendar_coverage() -> None:
+    """Twelve first-of-month readings or an annual total alone prove no months."""
+    usage = annual_usage(2024)
+    source = usage.electricity
+    assert source
+    usage.electricity = replace(
+        source,
+        items=[
+            replace(row, from_time="00:00", till_time="24:00") for row in source.items
+        ],
+    )
+    usage.gas = replace(source, items=[])
+    assert not verified_year(usage, 2024)

@@ -31,25 +31,33 @@ in memory and survive entry reloads within the running Home Assistant process.
 
 ## Seasonal usage history
 
-Setup checks the local cache for previous electricity export. Monthly
-requests start in the background when at least one profile entity is
-enabled. The sensors share at most one monthly SDK request per
-refresh at the configured statistics interval, with a 15-minute minimum.
-At the default hourly interval, retrieving a full year takes about twelve
-refreshes. The previous calendar year comes first, followed by this year's
-closed months and older years. The usual maintenance window and SDK
-cooldowns apply.
+Setup checks the local cache for previous electricity export. Background
+history retrieval starts when a profile entity is enabled. All enabled
+profiles share at most one history request per refresh at the statistics
+interval (hourly by default, with a 15-minute minimum). The previous
+calendar year comes first, followed by this year's closed months and
+older years. The usual maintenance window and SDK cooldowns apply.
 
-Verified months survive a restart. A month with all enabled streams on
-active contracts is checked again after 30 days. A missing enabled stream,
-an empty response or a transient error makes the month eligible after one
-day. Disabled feed-in sensors do not trigger retries. When the same invoice
-returns only the missing stream, the other verified readings keep their
-original timestamps and recheck dates. Changed invoices and explicitly
-invalid readings cannot reuse those values. Corrections are checked again
-after a request. The calendar follows Amsterdam time.
+For a complete year the worker requests `YYYY` once across electricity,
+gas and feed-in. A matching, fresh annual Insight result or a fully
+verified cache needs no extra history request. The worker leaves the
+selected Insight period unchanged. If only one month is due, it can
+request that month directly. For example, a missing July in both gas and
+electricity needs only one shared `YYYY-07` request after the annual query.
 
-Daily and monthly usage requests share the provider's cooldown. The
+Verified months survive a restart and are due for rechecking after
+30 days. A gap in annual data is eligible for a targeted request from
+the next refresh. If a monthly request still lacks a stream, the worker
+waits one day before retrying. A transient failure of the annual request
+defers that batch for one day without triggering separate monthly calls.
+A server rate limit follows its own deadline.
+
+Disabled streams never trigger retries. When a retry omits a stream on
+an unchanged invoice, previous verified readings retain their original
+timestamps and recheck dates. Corrections invalidate the affected month.
+The worker rechecks revisions before saving. Open months remain excluded.
+
+Daily, monthly and yearly usage requests share the provider's cooldown. The
 integration also honors a typed rate limit wrapped by the SDK in a usage
 error. A token renewal limit still applies to all authenticated calls for
 that entry. With Recorder enabled, the integration remembers daily
