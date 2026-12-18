@@ -38,10 +38,13 @@ total disqualify that stream. Clock changes are checked on the UTC timeline.
 
 The private, versioned Home Assistant store holds monthly volumes and units,
 check times and fingerprints scoped to the entry and site. Removing the
-entry deletes the store. Only the current runtime may save new results.
+entry deletes the store. See the [rollback instructions](troubleshooting.md#rolling-back-seasonal-usage-history)
+before installing an older version. Only the current runtime may save new results.
 `consumption_profile.py` computes the shares and projections when the
 calendar or relevant history changes. The sensor platform reads these
-snapshots without changing the existing reporting selection or Recorder import.
+snapshots without changing the selected reporting period. A fresh invoice
+snapshot after each fetch prevents a superseded revision from contributing
+to a newly published forecast.
 
 ## High-Level Architecture
 
@@ -132,10 +135,11 @@ availability for their values.
 `rate_limit.py` guards public API method calls using the library's typed
 `RateLimitException`. Cooldowns belong to a config entry and resource; token
 renewal and silent-login cooldowns also gate that entry's subsequent authenticated coordinator polls.
-Only this small, in-memory state is retained outside `entry.runtime_data`,
-because Home Assistant deletes runtime data during unload. This preserves
-server deadlines across reloads and setup retries without retaining obsolete
-coordinators. Removing a config entry removes its cooldown state.
+Home Assistant deletes runtime data during unload. Cooldowns, the Recorder
+import lock and deferred daily import dates therefore live outside
+`entry.runtime_data` in memory. Dates are isolated by entry and site.
+The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
+after a reload. Removing the entry clears this state.
 
 ## API Layer
 

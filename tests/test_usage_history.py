@@ -1,12 +1,16 @@
 """Exercise optional history retrieval and profile sensors through Home Assistant."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from freezegun import api as freezegun_api
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.recorder import Recorder
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
 from homeassistant.config_entries import ConfigEntry
@@ -26,7 +30,7 @@ from custom_components.frank_energie.usage_history import (
 
 from .test_consumption_profile import monthly_usage
 from .test_contract_support import _api_for_contracts
-from .test_usage_statistics import _entry, _setup
+from .test_usage_statistics import _category, _entry, _history, _reading, _setup
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -373,10 +377,11 @@ async def test_local_month_rollover_and_missing_ytd(
     assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 31 / 365)
 
 
+@pytest.mark.parametrize("signal_start", [True, False])
 async def test_history_cancellation_preserves_verified_cache(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, signal_start: bool
 ) -> None:
-    """Propagate task cancellation without saving an unfinished request."""
+    """Cancel and await the refresh even when the start barrier times out."""
     freezer.move_to(_START)
     entry = _entry(hass)
     api = _api()
@@ -391,17 +396,24 @@ async def test_history_cancellation_preserves_verified_cache(
     async def hold_request(site: str, period: str) -> None:
         """Block this request until the caller cancels its actual task."""
         assert (site, period) == ("test-site", "2025-02")
-        started.set()
+        if signal_start:
+            started.set()
         async with asyncio.timeout(5):
             await asyncio.Event().wait()
 
     api.period_usage_and_costs.side_effect = hold_request
-    async with asyncio.timeout(5):
+    outcome = nullcontext() if signal_start else pytest.raises(TimeoutError)
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
         task = hass.async_create_task(coordinator.async_refresh())
-        await started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            with outcome:
+                async with asyncio.timeout(3 if signal_start else 0.1):
+                    await started.wait()
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert task.cancelled()
     assert await store.async_load() == original
 
 
@@ -421,3 +433,157 @@ async def test_profile_sensor_icons(hass: HomeAssistant) -> None:
         for kind in ("electricity", "feed_in", "gas")
         for metric, icon in expected.items()
     }
+
+
+async def test_partial_dual_contract_retries_missing_gas_after_one_day(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Recover gas promptly without treating optional feed-in as mandatory."""
+    freezer.move_to(_START)
+    api = _api(("ELECTRICITY", "GAS"))
+    entry = _entry(hass)
+    electricity = _enable(hass, entry)
+    gas = er.async_get(hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_usage_profile_gas_weight",
+        config_entry=entry,
+        suggested_object_id="gas_weight",
+    )
+    api.invoices.return_value = Invoices(
+        [_invoice(2025, month) for month in range(1, 13)]
+    )
+    first = date(2025, 1, 1)
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Supply gas only after the provider has corrected the missing month."""
+        if len(period) != 7:
+            return None
+        month = date.fromisoformat(f"{period}-01")
+        result = monthly_usage(month)
+        if month == first and datetime.now(UTC) < _START + timedelta(days=1):
+            return result
+        return replace(result, gas=result.electricity)
+
+    api.period_usage_and_costs.side_effect = usage
+    coordinator = await _start(hass, entry, api)
+    await _fill(coordinator, freezer)
+    original = _state(hass, electricity["weight"]).state
+    assert float(original) == pytest.approx(100 * 28 / 365)
+    assert _state(hass, gas.entity_id).state == STATE_UNAVAILABLE
+    assert len(_requests(api)) == 12
+
+    freezer.move_to(_START + timedelta(days=1))
+    await coordinator.async_refresh()
+    assert _requests(api)[-1] == ("test-site", "2025-01")
+    assert _state(hass, electricity["weight"]).state == original
+    assert float(_state(hass, gas.entity_id).state) == pytest.approx(100 * 28 / 365)
+
+    freezer.tick(timedelta(days=1))
+    await coordinator.async_refresh()
+    assert len(_requests(api)) == 13
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+async def test_invoice_changes_during_history_retrieval(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, corrected: bool
+) -> None:
+    """Apply the latest invoice revision and availability to the same publication."""
+    freezer.move_to(_START)
+    api = _api()
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    source = entry.runtime_data.invoice_coordinator
+
+    async def usage(site: str, period: str) -> PeriodUsageAndCosts:
+        """Publish a new invoice snapshot while fetching January's readings."""
+        if period == "2026-01":
+            if corrected:
+                records = list(source.data[DATA_INVOICES].all_periods_invoices)
+                records[-3] = replace(records[-3], TotalAmount=500)
+                source.async_set_updated_data(
+                    {**source.data, DATA_INVOICES: Invoices(records)}
+                )
+            else:
+                source.last_update_success = False
+        return monthly_usage(date.fromisoformat(f"{period}-01"))
+
+    api.period_usage_and_costs.side_effect = usage
+    await _fill(coordinator, freezer)
+    weight = _state(hass, ids["weight"])
+    assert weight.attributes["stale"] is (not corrected)
+    if corrected:
+        assert _state(hass, ids["annual"]).state == STATE_UNAVAILABLE
+        freezer.tick(timedelta(hours=1))
+        api.period_usage_and_costs.side_effect = None
+        api.period_usage_and_costs.return_value = monthly_usage(date(2026, 1, 1), 2)
+        await coordinator.async_refresh()
+        assert _requests(api)[-2:] == [("test-site", "2026-01")] * 2
+        assert float(_state(hass, ids["annual"]).state) == pytest.approx(730)
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+@pytest.mark.parametrize("retry_fails", [False, True])
+async def test_history_cooldown_replays_missed_recorder_day_after_midnight(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    retry_fails: bool,
+) -> None:
+    """Recover a throttled day after reload without replacing yesterday's values."""
+    recorder = await async_setup_recorder_instance(hass)
+    freezer.move_to("2026-07-19T21:30:00Z")
+    entry = _entry(hass)
+    api = _api()
+    _enable(hass, entry)
+    days: list[str] = []
+    first = datetime(2026, 7, 19, 2, tzinfo=UTC)
+    missed = PeriodUsageAndCosts(
+        "missed", None, _category(_reading(first, 1, 0.1)), None
+    )
+    latest = PeriodUsageAndCosts(
+        "latest", None, _category(_reading(first + timedelta(days=1), 2, 0.2)), None
+    )
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Have the optional backfill initiate a cooldown across midnight."""
+        assert site == "test-site"
+        if len(period) == 7:
+            if days == ["2026-07-18"]:
+                raise RateLimitException("PeriodUsageAndCosts", retry_after=26 * 3600)
+            return None
+        if retry_fails and period == "2026-07-19" and period not in days:
+            days.append(period)
+            raise TimeoutError
+        days.append(period)
+        return {"2026-07-19": missed, "2026-07-20": latest}.get(period)
+
+    api.period_usage_and_costs.side_effect = usage
+    await _start(hass, entry, api)
+    assert len(_requests(api)) == 1
+    stats = entry.runtime_data.statistics_coordinator
+    freezer.tick(timedelta(hours=1))
+    await stats.async_refresh()
+    assert not stats.last_update_success
+    assert days == ["2026-07-18"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.move_to("2026-07-20T23:45:00Z")
+    await _start(hass, entry, api)
+    assert days == ["2026-07-18", "2026-07-20", "2026-07-19"]
+    current = entry.runtime_data.statistics_coordinator
+    assert current.last_update_success
+    assert current.data[DATA_USAGE] is latest
+    if retry_fails:
+        freezer.tick(timedelta(minutes=5))
+        await current.async_refresh()
+        assert days[-2:] == ["2026-07-20", "2026-07-19"]
+    freezer.tick(timedelta(minutes=5))
+    await current.async_refresh()
+    assert days[-1] == "2026-07-20"
+    assert days.count("2026-07-19") == 1 + int(retry_fails)
+    assert current.data[DATA_USAGE] is latest
+    metadata, rows = await _history(hass, recorder)
+    key = next(key for key in metadata if "electricity_usage" in key)
+    assert [row["state"] for row in rows[key]] == pytest.approx([1, 2])
+    assert [row["sum"] for row in rows[key]] == pytest.approx([1, 3])

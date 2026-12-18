@@ -216,7 +216,18 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         except (HomeAssistantError, OSError) as err:
             _LOGGER.warning("Unable to save usage history (%s)", type(err).__name__)
 
-    def _due_since(self, month: date, revision: str, now: datetime) -> datetime | None:
+    def _enabled_streams(self) -> set[str]:
+        """Limit retries and publication to enabled sensors on active contracts."""
+        contracts = known_site_contracts(self._active_site()) or set()
+        return {
+            kind
+            for kind in self.async_contexts()
+            if ("GAS" if kind == "gas" else "ELECTRICITY") in contracts
+        }
+
+    def _due_since(
+        self, month: date, revision: str, now: datetime, expected: set[str]
+    ) -> datetime | None:
         """Return the queue timestamp, prioritizing untried or corrected periods."""
         retry = self._retry.get(month)
         if retry is not None and retry > now:
@@ -224,18 +235,22 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         cached = self._months.get(month)
         if cached is None or cached.revision != revision:
             return retry or datetime.min.replace(tzinfo=UTC)
-        interval = _RECHECK if cached.volumes else _RETRY
+        interval = _RECHECK if expected.issubset(cached.volumes) else _RETRY
         if now - cached.checked < interval:
             return None
         return retry or cached.checked
 
     def _due_month(
-        self, candidates: dict[date, str], period: date, now: datetime
+        self,
+        candidates: dict[date, str],
+        period: date,
+        now: datetime,
+        expected: set[str],
     ) -> date | None:
         """Fill the previous year first, then YTD and older years before rechecks."""
         due: list[tuple[datetime, int, date]] = []
         for month, revision in candidates.items():
-            previous = self._due_since(month, revision, now)
+            previous = self._due_since(month, revision, now, expected)
             if previous is None:
                 continue
             priority = (
@@ -303,10 +318,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
                 cached.volumes if cached and cached.revision == revision else {}
             )
         output: dict[str, ProfileStatus] = {}
-        contracts = known_site_contracts(self._active_site()) or set()
-        for kind in set(self.async_contexts()):
-            if ("GAS" if kind == "gas" else "ELECTRICITY") not in contracts:
-                continue
+        for kind in self._enabled_streams():
             profile = self._profile_for(history, kind, period)
             if profile is not None:
                 verified = max(
@@ -321,27 +333,37 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
                 )
         return output
 
-    async def _async_update_data(self) -> dict[str, ProfileStatus]:
-        """Reconcile the current invoice index and fetch at most one due month."""
-        now = datetime.now(UTC)
-        period = now.astimezone(AMSTERDAM).date().replace(day=1)
-        if not self._loaded:
-            await self._async_restore(now)
+    def _invoice_index(self) -> tuple[date, dict[date, str], bool]:
+        """Snapshot the current billing revisions, local month and source status."""
         site = self._active_site()
         source = self._owner.invoice_coordinator
         invoices = source.data.get(DATA_INVOICES)
         if not isinstance(invoices, Invoices):
             raise UpdateFailed("No invoice history available")
-        candidates = _invoice_months(invoices, site, period)
-        stale = not source.last_update_success
+        period = datetime.now(AMSTERDAM).date().replace(day=1)
+        return (
+            period,
+            _invoice_months(invoices, site, period),
+            not source.last_update_success,
+        )
+
+    async def _async_update_data(self) -> dict[str, ProfileStatus]:
+        """Reconcile the current invoice index and fetch at most one due month."""
+        if not self._loaded:
+            await self._async_restore(datetime.now(UTC))
+        period, candidates, stale = self._invoice_index()
+        expected = self._enabled_streams()
+        now = datetime.now(UTC)
         if (
-            not stale
+            expected
+            and not stale
             and not self._entry.pref_disable_polling
             and not api_maintenance_active(now)
             and (self._next_fetch is None or now >= self._next_fetch)
-            and any(self.async_contexts())
         ):
-            month = self._due_month(candidates, period, now)
+            month = self._due_month(candidates, period, now, expected)
             if month is not None:
                 await self._async_fetch(month, candidates[month], now)
+                # The independent invoice refresh may have corrected a month in flight.
+                period, candidates, stale = self._invoice_index()
         return self._profiles(candidates, period, stale)

@@ -4860,6 +4860,8 @@ class FrankEnergieVehicleCoordinator(FrankEnergieCoordinator):
 class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
     """Coordinator for monthly statistics and usage, independent of invoices."""
 
+    config_entry: ConfigEntry
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -4882,29 +4884,90 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             )
         )
 
+    def _owns_usage_site(self, site: str) -> bool:
+        """Reject a superseded coordinator or a selection changed during a fetch."""
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        return (
+            self.site_reference == site
+            and getattr(runtime, "statistics_coordinator", None) is self
+        )
+
+    async def _async_recover_deferred_usage(
+        self,
+        pending: dict[date, datetime],
+        site: str,
+        current_day: date,
+        now_utc: datetime,
+    ) -> None:
+        """Retry one older throttled date without changing the regular Insight result."""
+        due = min(
+            (
+                (retry_at, day)
+                for day, retry_at in pending.items()
+                if day < current_day and retry_at <= now_utc
+            ),
+            default=None,
+        )
+        if due is None or not self._owns_usage_site(site):
+            return
+        from .usage_statistics import async_record_period_usage
+
+        _, missed = due
+
+        try:
+            async with asyncio.timeout(20):
+                usage = await self.async_api_call(
+                    "period_usage_and_costs",
+                    self.api.period_usage_and_costs,
+                    site,
+                    missed.isoformat(),
+                )
+        except (
+            FrankEnergieException,
+            ClientError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+        ) as err:
+            _LOGGER.debug("Deferred usage unavailable (%s)", type(err).__name__)
+            # Let other missed dates go first after a transient failure.
+            if self._owns_usage_site(site):
+                pending[missed] = now_utc
+            return
+        if not self._owns_usage_site(site):
+            return
+        if isinstance(usage, PeriodUsageAndCosts) and await async_record_period_usage(
+            self.hass, self.config_entry, site, usage, now_utc, owner=self
+        ):
+            pending.pop(missed, None)
+        else:
+            pending[missed] = now_utc + timedelta(days=1)
+
     async def _async_fetch_and_record_usage(
         self, start_date: date, now_utc: datetime
     ) -> PeriodUsageAndCosts | None:
-        """Keep a usage fetch and its optional Recorder import in order."""
+        """Prioritize yesterday, remembering requests blocked by a shared cooldown."""
         async with self._usage_lock:
-            site_reference = self.site_reference
-            usage = await self._fetch_period_usage(start_date)
-            if (
-                isinstance(usage, PeriodUsageAndCosts)
-                and site_reference
-                and self.site_reference == site_reference
-                and "recorder" in self.hass.config.components
-            ):
-                # Recorder installs optional database dependencies during setup.
-                from .usage_statistics import async_record_period_usage
+            site = self.site_reference
+            if not site or "recorder" not in self.hass.config.components:
+                return await self._fetch_period_usage(start_date)
+            # Recorder installs optional database dependencies during setup.
+            from .usage_statistics import async_record_period_usage, deferred_usage_days
 
-                await async_record_period_usage(
-                    self.hass,
-                    self.config_entry,
-                    site_reference,
-                    usage,
-                    now_utc,
-                    owner=self,
+            pending = deferred_usage_days(self.hass, self.config_entry, site)
+            try:
+                usage = await self._fetch_period_usage(start_date)
+            except RateLimitException:
+                if self._owns_usage_site(site):
+                    pending.setdefault(start_date, now_utc)
+                raise
+            if isinstance(usage, PeriodUsageAndCosts) and self._owns_usage_site(site):
+                if await async_record_period_usage(
+                    self.hass, self.config_entry, site, usage, now_utc, owner=self
+                ):
+                    pending.pop(start_date, None)
+                await self._async_recover_deferred_usage(
+                    pending, site, start_date, now_utc
                 )
             return usage
 
