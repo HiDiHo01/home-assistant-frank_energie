@@ -64,7 +64,8 @@ def test_zero_volumes_are_real_but_zero_denominators_are_not_forecasts() -> None
         assert profile.weights[0] == 0
         assert profile.forecast is None
     profile = usage_profile(history, "electricity", date(2026, 3, 5))
-    assert profile is not None and profile.forecast is not None
+    assert profile is not None
+    assert profile.forecast is not None
     assert profile.forecast.annual == profile.forecast.remaining == 0
     assert profile.forecast.through == date(2026, 2, 28)
 
@@ -78,10 +79,12 @@ def test_units_and_streams_never_mix() -> None:
     history[date(2026, 1, 1)] = {"gas": Volume("kWh", 5), "feed_in": Volume("kWh", 3)}
     assert usage_profile(history, "gas", period) is None
     feed_in = usage_profile(history, "feed_in", period)
-    assert feed_in is not None and feed_in.forecast is not None
+    assert feed_in is not None
+    assert feed_in.forecast is not None
     assert feed_in.forecast.annual == pytest.approx(36)
     electricity = usage_profile(history, "electricity", period)
-    assert electricity is not None and electricity.forecast is None
+    assert electricity is not None
+    assert electricity.forecast is None
 
 
 def monthly_usage(month: date, amount: float = 1) -> PeriodUsageAndCosts:

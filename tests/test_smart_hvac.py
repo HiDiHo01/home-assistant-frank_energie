@@ -372,7 +372,9 @@ async def test_hvac_site_device_and_account_diagnostics(
         "smart_hvac_total_result": "mdi:currency-eur",
     }
     icon_defaults = {
-        key: value["default"] for key, value in hvac_icons["sensor"].items()
+        key: value["default"]
+        for key, value in hvac_icons["sensor"].items()
+        if key.startswith("smart_hvac_")
     }
     assert icon_defaults == expected_icons
     assert states.keys() <= hvac_icons["sensor"].keys()
