@@ -57,7 +57,7 @@ If the problem persists:
 
 ### Rolling back seasonal usage history
 
-Older versions cannot delete the private monthly cache when you remove
+Older versions cannot delete the monthly cache and recovery dates when you remove
 an entry. Upgrading again will not repeat that removal. Make a secure
 backup before downgrading.
 
@@ -65,9 +65,11 @@ backup before downgrading.
   supports seasonal history. Home Assistant then deletes its cache automatically.
 - To keep the entry, disable the profile entities and privately verify its
   exact config entry ID. Stop Home Assistant before starting the older
-  version. Remove only `.storage/frank_energie_usage_history_<entry_id>`
-  in your configuration directory, replacing `<entry_id>` with that ID.
-  The cache can be rebuilt after upgrading and enabling the sensors again.
+  version. The two private files are `.storage/frank_energie_usage_history_<entry_id>`
+  and `.storage/frank_energie_usage_recovery_<entry_id>` in your configuration
+  directory. Replace `<entry_id>` with that ID. Removing the first file clears
+  the rebuildable monthly cache. Removing the second discards any pending
+  Recorder retries. Allow those to finish before cleanup.
 - If you already removed the entry on an older version, use the same
   stopped-system cleanup only if you can verify the original ID from a
   trusted backup. Never guess the ID, use wildcards or edit `core.config_entries`.

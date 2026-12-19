@@ -112,7 +112,11 @@ The integration does not support YAML configuration.
 ### Setup lifecycle
 
 Config-entry setup refreshes settings first, then fetches prices, statistics,
-battery, charger, PV, vehicle and (when enabled) Smart HVAC data concurrently.
+invoices, battery, charger, PV, vehicle and (when enabled) Smart HVAC data
+concurrently. Only a selected annual Insight request waits for the initial
+invoice refresh. Usage history can reuse that response if its original
+invoice revisions still match. A failed invoice refresh leaves annual
+Insight available for display without allowing reuse for usage history.
 If initial setup fails or is cancelled, all outstanding refresh tasks are
 cancelled and awaited before propagating the original error. A failure while
 forwarding platforms triggers rollback of already forwarded platforms.
@@ -157,13 +161,13 @@ availability for their values.
 `rate_limit.py` guards public API method calls using the library's typed
 `RateLimitException`. Cooldowns belong to a config entry and resource; token
 renewal and silent-login cooldowns also gate that entry's subsequent authenticated coordinator polls.
-Home Assistant deletes runtime data during unload. Cooldowns, the Recorder
-import lock and deferred daily import dates therefore live outside
-`entry.runtime_data` in memory. Dates are isolated by entry and site.
-The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
-after a reload. It checks the active coordinator and site again after
+Home Assistant deletes runtime data during unload. Cooldowns and the Recorder
+import lock stay in memory outside `entry.runtime_data`. A separate private
+store keeps only local dates, retry times and a site fingerprint for each
+entry. The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
+even after a restart. It checks the active coordinator and site again after
 the last Recorder read, before submitting the batch or changing a retry
-date. Removing the entry clears this state.
+date. Removing the entry clears both stores and all in-memory state.
 
 ## API Layer
 

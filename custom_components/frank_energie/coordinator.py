@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
 from homeassistant.components.persistent_notification import async_create
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
     CONF_ACCESS_TOKEN,
     CONF_PASSWORD,
@@ -4886,6 +4886,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         self._month_insights_site_reference: str | None = None
         self._month_insights_period: str | None = None
         self._usage_lock = asyncio.Lock()
+        self._last_daily_fetch: tuple[str, date] | None = None
         self.insight_year: InsightYear | None = None
         self._year_requests: dict[tuple[str, str], _YearCall] = {}
         _LOGGER.debug("Initializing %s (country_code=%s)", self.name, self.country_code)
@@ -4903,6 +4904,47 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             self.site_reference == site
             and getattr(runtime, "statistics_coordinator", None) is self
         )
+
+    def _mark_usage_delay(
+        self, pending: dict[date, datetime], site: str, error: RateLimitException
+    ) -> datetime:
+        """Track local dates that may pass without a poll during an optional call's limit."""
+        now = datetime.now(UTC)
+        delay = error.retry_after
+        if delay is None or not math.isfinite(delay) or delay <= 0:
+            return now
+        # Bound local bookkeeping for malformed or extreme Retry-After headers.
+        # The API client's actual provider deadline is never shortened here.
+        deadline = now + timedelta(
+            seconds=min(delay, timedelta(days=366).total_seconds())
+        )
+        zone = ZoneInfo(TIMEZONE_AMSTERDAM)
+        day = now.astimezone(zone).date() - timedelta(days=1)
+        if self._last_daily_fetch == (site, day):
+            day += timedelta(days=1)
+        until = deadline.astimezone(zone).date()
+        while day < until:
+            pending[day] = max(pending.get(day, deadline), deadline)
+            day += timedelta(days=1)
+        return deadline
+
+    async def async_note_usage_cooldown(
+        self, site: str, error: RateLimitException
+    ) -> None:
+        """Remember dates at the source of a history limit, even if polling stops."""
+        if "recorder" not in self.hass.config.components or not self._owns_usage_site(
+            site
+        ):
+            return
+        from .usage_statistics import async_deferred_usage_days, async_save_usage_days
+
+        pending = await async_deferred_usage_days(self.hass, self.config_entry, site)
+        if not self._owns_usage_site(site):
+            return
+        before = pending.copy()
+        self._mark_usage_delay(pending, site, error)
+        if pending != before:
+            await async_save_usage_days(self.hass, self.config_entry)
 
     async def _async_recover_deferred_usage(
         self,
@@ -4934,6 +4976,10 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
                     site,
                     missed.isoformat(),
                 )
+        except RateLimitException as err:
+            if self._owns_usage_site(site):
+                pending[missed] = self._mark_usage_delay(pending, site, err)
+            return
         except (
             FrankEnergieException,
             ClientError,
@@ -4963,29 +5009,42 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
     async def _async_fetch_and_record_usage(
         self, start_date: date, now_utc: datetime
     ) -> PeriodUsageAndCosts | None:
-        """Prioritize yesterday, remembering requests blocked by a shared cooldown."""
+        """Fetch yesterday first and recover at most one date blocked by history."""
         async with self._usage_lock:
             site = self.site_reference
-            if not site or "recorder" not in self.hass.config.components:
-                return await self._fetch_period_usage(start_date)
+            usage = await self._fetch_period_usage(start_date)
+            if (
+                not site
+                or "recorder" not in self.hass.config.components
+                or not self._owns_usage_site(site)
+            ):
+                return usage
+            self._last_daily_fetch = (site, start_date)
+            if not isinstance(usage, PeriodUsageAndCosts):
+                return usage
             # Recorder installs optional database dependencies during setup.
-            from .usage_statistics import async_record_period_usage, deferred_usage_days
+            from .usage_statistics import (
+                async_deferred_usage_days,
+                async_record_period_usage,
+                async_save_usage_days,
+            )
 
-            pending = deferred_usage_days(self.hass, self.config_entry, site)
-            try:
-                usage = await self._fetch_period_usage(start_date)
-            except RateLimitException:
-                if self._owns_usage_site(site):
-                    pending.setdefault(start_date, now_utc)
-                raise
-            if isinstance(usage, PeriodUsageAndCosts) and self._owns_usage_site(site):
-                if await async_record_period_usage(
-                    self.hass, self.config_entry, site, usage, now_utc, owner=self
-                ):
-                    pending.pop(start_date, None)
-                await self._async_recover_deferred_usage(
-                    pending, site, start_date, now_utc
-                )
+            pending = await async_deferred_usage_days(
+                self.hass, self.config_entry, site
+            )
+            if not self._owns_usage_site(site):
+                return usage
+            before = pending.copy()
+            recorded = await async_record_period_usage(
+                self.hass, self.config_entry, site, usage, now_utc, owner=self
+            )
+            if not self._owns_usage_site(site):
+                return usage
+            if recorded:
+                pending.pop(start_date, None)
+            await self._async_recover_deferred_usage(pending, site, start_date, now_utc)
+            if pending != before and self._owns_usage_site(site):
+                await async_save_usage_days(self.hass, self.config_entry)
             return usage
 
     @property
@@ -5046,6 +5105,9 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         """Preserve annual provenance and isolate optional Insight timeouts."""
         try:
             if len(selected_period) == 4:
+                if self.config_entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+                    invoices = self.config_entry.runtime_data.invoice_coordinator
+                    await invoices.initial_refresh_complete.wait()
                 return await self.async_fetch_usage_year(selected_period)
             return await self._fetch_period_usage(selected_period)
         except TimeoutError:
@@ -5207,6 +5269,14 @@ class FrankEnergieInvoiceCoordinator(FrankEnergieStatisticsCoordinator):
         """Initialize invoice polling without adding another polling setting."""
         super().__init__(hass, config_entry, api, settings_coordinator)
         self.name = "Frank Energie invoice coordinator"
+        self.initial_refresh_complete = asyncio.Event()
+
+    async def async_refresh_initial_invoices(self) -> None:
+        """Release annual Insight after the first invoice snapshot or failure."""
+        try:
+            await self.async_refresh()
+        finally:
+            self.initial_refresh_complete.set()
 
     async def _async_update_data(self) -> FrankEnergieData:
         """Keep previous invoices on a failed refresh and report unavailability."""

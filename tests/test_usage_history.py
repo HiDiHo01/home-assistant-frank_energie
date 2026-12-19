@@ -36,7 +36,7 @@ from custom_components.frank_energie.usage_history import (
     UsageHistoryCoordinator,
     usage_history_store,
 )
-from custom_components.frank_energie.usage_statistics import deferred_usage_days
+from custom_components.frank_energie.usage_statistics import async_deferred_usage_days
 
 from .test_consumption_profile import annual_usage, monthly_usage
 from .test_contract_support import _api_for_contracts
@@ -751,6 +751,125 @@ async def test_history_cooldown_replays_missed_recorder_day_after_midnight(
 
 
 @pytest.mark.usefixtures("recorder_db_url")
+async def test_long_history_limit_recovers_unpolled_dates_after_restart(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Recover each missed local day even when HA never polled during the limit."""
+    recorder = await async_setup_recorder_instance(hass)
+    freezer.move_to("2026-07-19T21:30:00Z")
+    entry = _entry(hass)
+    api = _api()
+    _enable(hass, entry)
+    days: list[str] = []
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Block the annual request across three local midnights."""
+        assert site == "test-site"
+        if len(period) != 10:
+            if len(days) == 1:
+                raise RateLimitException("PeriodUsageAndCosts", retry_after=50 * 3600)
+            return None
+        days.append(period)
+        start = datetime.fromisoformat(f"{period}T02:00:00+00:00")
+        interval = _reading(start, start.day - 18, 0.1)
+        return PeriodUsageAndCosts("daily", None, _category(interval), None)
+
+    api.period_usage_and_costs.side_effect = usage
+    await _start(hass, entry, api)
+    assert days == ["2026-07-18"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    # Discard process-local import state without deleting private HA storage.
+    hass.data.pop(f"{DOMAIN}_usage_import_state", None)
+    freezer.move_to("2026-07-21T23:45:00Z")
+    await _start(hass, entry, api)
+    assert days == ["2026-07-18", "2026-07-21", "2026-07-19"]
+    stats = entry.runtime_data.statistics_coordinator
+    await stats.async_refresh()
+    assert days[-2:] == ["2026-07-21", "2026-07-20"]
+    await stats.async_refresh()
+    assert days.count("2026-07-19") == days.count("2026-07-20") == 1
+    metadata, rows = await _history(hass, recorder)
+    key = next(key for key in metadata if "electricity_usage" in key)
+    assert [row["state"] for row in rows[key]] == pytest.approx([1, 2, 3])
+    assert [row["sum"] for row in rows[key]] == pytest.approx([1, 3, 6])
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+async def test_ordinary_daily_limit_does_not_trigger_optional_replay(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A normal daily-only site must never start the history recovery loop."""
+    await async_setup_recorder_instance(hass)
+    freezer.move_to("2026-07-19T21:30:00Z")
+    entry = _entry(hass)
+    api = _api()
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        freezer.move_to("2026-07-19T23:30:00Z")
+        api.period_usage_and_costs.side_effect = RateLimitException(
+            "PeriodUsageAndCosts", retry_after=3600
+        )
+        await stats.async_refresh()
+        assert not stats.last_update_success
+        freezer.move_to("2026-07-20T23:45:00Z")
+        api.period_usage_and_costs.reset_mock(side_effect=True)
+        latest = _reading(datetime(2026, 7, 20, 2, tzinfo=UTC), 2, 0.2)
+        result = PeriodUsageAndCosts("latest", None, _category(latest), None)
+        api.period_usage_and_costs.return_value = result
+        await stats.async_refresh()
+    assert stats.last_update_success
+    assert stats.data[DATA_USAGE] is result
+    api.period_usage_and_costs.assert_awaited_once_with("test-site", "2026-07-20")
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+async def test_replay_limit_persists_only_scoped_dates_until_removal(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Preserve another interrupted day without losing the successful daily result."""
+    await async_setup_recorder_instance(hass)
+    now = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _entry(hass)
+    api = _api()
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    missed = date(2026, 7, 19)
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
+    pending[missed] = now
+    latest = _reading(now - timedelta(days=1), 2, 0.2)
+    result = PeriodUsageAndCosts("daily", None, _category(latest), None)
+    api.period_usage_and_costs.side_effect = [
+        result,
+        RateLimitException("PeriodUsageAndCosts", retry_after=36 * 3600),
+    ]
+    await stats.async_refresh()
+    assert stats.last_update_success
+    assert stats.data[DATA_USAGE] is result
+    assert set(pending) == {missed, date(2026, 7, 21), date(2026, 7, 22)}
+    assert set(pending.values()) == {now + timedelta(hours=36)}
+    assert not await async_deferred_usage_days(hass, entry, "other-site")
+    state = hass.data[f"{DOMAIN}_usage_import_state"][entry.entry_id]
+    saved = await state.store.async_load()
+    assert saved is not None
+    assert len(saved) == 1
+    assert "test-site" not in str(saved)
+    assert next(iter(saved.values())) == {
+        day.isoformat(): retry.isoformat() for day, retry in pending.items()
+    }
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await state.store.async_load() is None
+
+
+@pytest.mark.usefixtures("recorder_db_url")
 async def test_replaced_replay_leaves_recorder_and_retry_date_untouched(
     async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
     hass: HomeAssistant,
@@ -766,7 +885,7 @@ async def test_replaced_replay_leaves_recorder_and_retry_date_untouched(
     owner = entry.runtime_data
     stats = owner.statistics_coordinator
     missed = now - timedelta(days=2)
-    pending = deferred_usage_days(hass, entry, "test-site")
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
     pending[missed.date()] = missed
     api.period_usage_and_costs.side_effect = None
     api.period_usage_and_costs.return_value = PeriodUsageAndCosts(
@@ -822,6 +941,80 @@ async def test_history_reuses_only_the_matching_annual_insight(
         await coordinator.async_refresh()
     assert _requests(api) == expected
     assert stats.data[DATA_INSIGHT_USAGE] is original
+
+
+async def test_initial_year_waits_for_billing_snapshot(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Never mark a pre-correction year as verified against later invoices."""
+    freezer.move_to(_START)
+    api = _api()
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(entry, options={CONF_INSIGHT_PERIOD: "2025"})
+    ids = _enable(hass, entry)
+    records = [_invoice(2025, month) for month in range(1, 13)]
+    records[0] = replace(records[0], TotalAmount=700)
+    invoices = Invoices(records)
+    daily = asyncio.Event()
+    snapshots: list[bool] = []
+
+    async def delayed_invoices(site: str) -> Invoices:
+        """Hold the correction until the independent daily poll has started."""
+        assert site == "test-site"
+        async with asyncio.timeout(3):
+            await daily.wait()
+        return invoices
+
+    def usage(site: str, period: str) -> PeriodUsageAndCosts | None:
+        """Return the old January volume if billing has not caught up yet."""
+        if period == "2026-02-14":
+            asyncio.get_running_loop().call_soon(daily.set)
+            return None
+        assert site == "test-site" and period == "2025"
+        published = entry.runtime_data.invoice_coordinator.data.get(DATA_INVOICES)
+        snapshots.append(published is invoices)
+        year = annual_usage(2025)
+        if published is invoices:
+            return year
+        assert year.electricity is not None
+        rows = list(year.electricity.items)
+        rows[-1] = replace(rows[-1], usage=62)
+        older = replace(year.electricity, items=rows, usage_total=396)
+        return replace(year, electricity=older)
+
+    api.invoices.side_effect = delayed_invoices
+    api.period_usage_and_costs.side_effect = usage
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        try:
+            await _start(hass, entry, api)
+        finally:
+            daily.set()
+    assert snapshots == [True]
+    assert _requests(api) == [("test-site", "2025")]
+    assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 28 / 365)
+
+
+async def test_year_without_initial_invoices_is_display_only(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep Insight available while excluding an annual result without provenance."""
+    freezer.move_to(_START)
+    api = _api()
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(entry, options={CONF_INSIGHT_PERIOD: "2025"})
+    ids = _enable(hass, entry)
+    records = Invoices([_invoice(2025, month) for month in range(1, 13)])
+    api.invoices.side_effect = [RequestException("Invoices unavailable"), records]
+    coordinator = await _start(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    assert stats.last_update_success
+    assert stats.insight_year is None
+    assert isinstance(stats.data[DATA_INSIGHT_USAGE], PeriodUsageAndCosts)
+    assert _state(hass, ids["weight"]).state == STATE_UNAVAILABLE
+    await entry.runtime_data.invoice_coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert _requests(api) == [("test-site", "2025")] * 2
+    assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 28 / 365)
 
 
 async def test_three_years_three_requests_and_one_corrected_invoice(

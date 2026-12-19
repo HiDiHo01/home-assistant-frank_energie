@@ -62,11 +62,18 @@ The worker rechecks revisions before saving. Open months remain excluded.
 Daily, monthly and yearly usage requests share the provider's cooldown. The
 integration also honors a typed rate limit wrapped by the SDK in a usage
 error. A token renewal limit still applies to all authenticated calls for
-that entry. With Recorder enabled, the integration remembers daily
-requests blocked by the limit. After the deadline, it fetches yesterday
-first. Each successful daily fetch can then recover one older missed date
-for Recorder without replacing the current Insight values. The queue survives
-an entry reload and is cleared on entry removal or a Home Assistant restart.
+that entry.
+
+With Recorder enabled, a provider delay on a seasonal history request
+or a recovery request reserves the affected Amsterdam dates, even if
+no poll runs on those days. Each delay can reserve up to 366 days ahead.
+This storage limit never shortens the provider's cooldown. A rate limit
+on ordinary daily polling alone does not start historical recovery.
+
+Once polling resumes, the integration requests yesterday first. Each
+successful daily fetch can then recover one older date for Recorder without
+replacing the current Insight values. Recovery dates survive entry reloads
+and Home Assistant restarts. Removing the entry deletes them.
 
 ## Previous-day price history
 
