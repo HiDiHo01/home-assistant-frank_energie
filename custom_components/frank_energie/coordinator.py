@@ -4850,11 +4850,20 @@ class FrankEnergieVehicleCoordinator(FrankEnergieCoordinator):
             raise UpdateFailed(f"Failed to fetch vehicle data: {err}") from err
 
 
+@dataclass(frozen=True, slots=True)
+class AnnualUsage:
+    """Pair a shared result with the billing snapshot from before the SDK call."""
+
+    usage: PeriodUsageAndCosts | None
+    stamp: InsightYear | None
+
+
 @dataclass(slots=True)
 class _YearCall:
     """Track active consumers so a cancelled refresh cannot cancel another one."""
 
     task: asyncio.Task[PeriodUsageAndCosts | None]
+    stamp: InsightYear | None
     consumers: int = 0
 
 
@@ -5004,24 +5013,25 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         )
         await self.async_request_refresh()
 
-    async def async_fetch_usage_year(self, year: str) -> PeriodUsageAndCosts | None:
-        """Share concurrent requests for one site and year with the history worker."""
+    async def async_fetch_usage_year(self, year: str) -> AnnualUsage:
+        """Share an annual result and its original invoice snapshot across callers."""
         site = self.site_reference
         if not site:
-            return None
+            return AnnualUsage(None, None)
         key = (site, year)
         pending = self._year_requests.get(key)
         if pending is None:
+            stamp = InsightYear.capture(self.config_entry, site, year)
             task = self.config_entry.async_create_task(
                 self.hass,
                 self._fetch_period_usage(year),
                 "Frank Energie annual usage",
             )
-            pending = _YearCall(task)
+            pending = _YearCall(task, stamp)
             self._year_requests[key] = pending
         pending.consumers += 1
         try:
-            return await asyncio.shield(pending.task)
+            return AnnualUsage(await asyncio.shield(pending.task), pending.stamp)
         finally:
             pending.consumers -= 1
             if not pending.consumers:
@@ -5032,8 +5042,8 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
 
     async def _async_fetch_optional_insight_usage(
         self, selected_period: str
-    ) -> PeriodUsageAndCosts | None:
-        """Keep selected-period timeouts from interrupting base statistics."""
+    ) -> AnnualUsage | PeriodUsageAndCosts | None:
+        """Preserve annual provenance and isolate optional Insight timeouts."""
         try:
             if len(selected_period) == 4:
                 return await self.async_fetch_usage_year(selected_period)
@@ -5127,7 +5137,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         return result
 
     async def _async_update_data(self) -> FrankEnergieData:
-        """Fetch monthly data and refresh usage and its hourly statistics."""
+        """Refresh usage and publish annual Insight data with its source snapshot."""
         now_utc = datetime.now(ZoneInfo("UTC"))
         if self._should_skip_api_calls(now_utc):
             _LOGGER.debug("Skipping statistics fetch during maintenance window")
@@ -5141,11 +5151,6 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         selected_period = self.insight_period
         selected_site_reference = self.site_reference
         month_insights_period = today.strftime("%Y-%m")
-        stamp = None
-        if len(selected_period) == 4 and selected_site_reference:
-            stamp = InsightYear.capture(
-                self.config_entry, selected_site_reference, selected_period
-            )
 
         try:
             if selected_period == yesterday.isoformat():
@@ -5171,7 +5176,10 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
                     self._async_fetch_optional_insight_usage(selected_period),
                     self._fetch_month_insights(month_insights_period),
                 )
-            self.insight_year = stamp
+            self.insight_year = None
+            if isinstance(insight_usage, AnnualUsage):
+                self.insight_year = insight_usage.stamp
+                insight_usage = insight_usage.usage
             return self._build_statistics_data(
                 data_month_summary=data_month_summary,
                 data_period_usage=data_period_usage,

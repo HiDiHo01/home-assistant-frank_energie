@@ -43,6 +43,7 @@ _LOGGER = logging.getLogger(__name__)
 _MIN_INTERVAL: Final = timedelta(minutes=15)
 _RECHECK: Final = timedelta(days=30)
 _RETRY: Final = timedelta(days=1)
+_HISTORY_STORES: Final = "usage_history_stores"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,13 +66,17 @@ class _Month:
 
     def next_check(self, expected: set[str]) -> datetime:
         """Distinguish a newly enabled stream or annual gap from a failed repair."""
-        retry = self.checked + _RETRY
-        if not expected.issubset(self.readings):
-            if self.annual or expected - self.requested:
+        return min(self._stream_deadline(kind) for kind in expected)
+
+    def _stream_deadline(self, kind: str) -> datetime:
+        """Only defer an omitted reading if its own recheck was already due."""
+        reading = self.readings.get(kind)
+        if reading is None:
+            if self.annual or kind not in self.requested:
                 return self.checked + _MIN_INTERVAL
-            return retry
-        oldest = min(self.readings[kind].verified for kind in expected)
-        return max(retry, oldest + _RECHECK)
+            return self.checked + _RETRY
+        due = reading.verified + _RECHECK
+        return due if self.checked < due else self.checked + _RETRY
 
     def serialize(self) -> dict[str, object]:
         """Keep raw provider records and identities out of storage."""
@@ -101,8 +106,21 @@ class ProfileStatus:
 
 
 def usage_history_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, object]]:
-    """Create the versioned private history store for one config entry."""
-    return Store(hass, 1, f"{DOMAIN}_usage_history_{entry_id}", private=True)
+    """Keep the same Store and write lock across reloads of this entry."""
+    stores: dict[str, Store[dict[str, object]]] = hass.data.setdefault(
+        DOMAIN, {}
+    ).setdefault(_HISTORY_STORES, {})
+    if entry_id not in stores:
+        stores[entry_id] = Store(
+            hass, 1, f"{DOMAIN}_usage_history_{entry_id}", private=True
+        )
+    return stores[entry_id]
+
+
+async def async_remove_usage_history(hass: HomeAssistant, entry_id: str) -> None:
+    """Serialize removal with pending writes and release the entry's store."""
+    await usage_history_store(hass, entry_id).async_remove()
+    hass.data[DOMAIN][_HISTORY_STORES].pop(entry_id, None)
 
 
 def _read_volume(
@@ -463,16 +481,19 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
 
     async def _async_retrieve(
         self, request: _Request, now: datetime
-    ) -> tuple[PeriodUsageAndCosts, datetime] | None:
-        """Respect the shared cooldown and leave Insight selection unchanged."""
+    ) -> tuple[PeriodUsageAndCosts, datetime, dict[date, str]] | None:
+        """Return the response with the original request's invoice revisions."""
         statistics = self._owner.statistics_coordinator
         self._next_fetch = now + _MIN_INTERVAL
         if request.annual and (selected := self._selected_year(request, now)):
-            return selected
+            return *selected, request.revisions
+        stamp = None
         try:
             async with asyncio.timeout(20):
                 if request.annual:
-                    usage = await statistics.async_fetch_usage_year(request.period)
+                    response = await statistics.async_fetch_usage_year(request.period)
+                    usage = response.usage
+                    stamp = response.stamp
                 else:
                     usage = await statistics.async_api_call(
                         "period_usage_and_costs",
@@ -496,7 +517,12 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         if not isinstance(usage, PeriodUsageAndCosts):
             self._defer(request, now + _RETRY)
             return None
-        return usage, datetime.now(UTC)
+        if request.annual:
+            if stamp is None:
+                # The shared request began before the invoice index was available.
+                return None
+            return usage, stamp.fetched, stamp.revisions
+        return usage, datetime.now(UTC), request.revisions
 
     def _defer(self, request: _Request, deadline: datetime) -> None:
         """Back off the entire batch so a failed year never triggers twelve retries."""
@@ -534,7 +560,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         response = await self._async_retrieve(request, now)
         if response is None:
             return
-        usage, checked = response
+        usage, checked, original = response
         volumes = await self.hass.async_add_executor_job(request.normalize, usage)
         _, current, stale = self._invoice_index()
         enabled = self._enabled_streams()
@@ -542,7 +568,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             return
         omitted = {kind for kind in enabled if getattr(usage, kind) is None}
         for month, revision in request.revisions.items():
-            if current.get(month) == revision:
+            if original.get(month) == revision == current.get(month):
                 self._merge_month(
                     month, request, checked, volumes.get(month, {}), enabled, omitted
                 )

@@ -31,6 +31,7 @@ from custom_components.frank_energie.const import (
     DOMAIN,
 )
 from custom_components.frank_energie.consumption_profile import AMSTERDAM
+from custom_components.frank_energie.coordinator import AnnualUsage
 from custom_components.frank_energie.usage_history import (
     UsageHistoryCoordinator,
     usage_history_store,
@@ -657,8 +658,10 @@ async def test_invoice_changes_during_history_retrieval(
             if corrected:
                 records = list(source.data[DATA_INVOICES].all_periods_invoices)
                 records[-3] = replace(records[-3], TotalAmount=500)
+                # The next scheduled invoice poll must also see the correction.
+                api.invoices.return_value = Invoices(records)
                 source.async_set_updated_data(
-                    {**source.data, DATA_INVOICES: Invoices(records)}
+                    {**source.data, DATA_INVOICES: api.invoices.return_value}
                 )
             else:
                 source.last_update_success = False
@@ -669,16 +672,16 @@ async def test_invoice_changes_during_history_retrieval(
     # scheduled invoice refresh cannot replace the simulated outage.
     with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
         await _fill(coordinator, freezer)
-    weight = _state(hass, ids["weight"])
-    assert weight.attributes["stale"] is (not corrected)
-    if corrected:
-        assert _state(hass, ids["annual"]).state == STATE_UNAVAILABLE
-        freezer.tick(timedelta(hours=1))
-        api.period_usage_and_costs.side_effect = None
-        api.period_usage_and_costs.return_value = monthly_usage(date(2026, 1, 1), 2)
-        await coordinator.async_refresh()
-        assert _requests(api)[-2:] == [("test-site", "2026-01")] * 2
-        assert float(_state(hass, ids["annual"]).state) == pytest.approx(730)
+        weight = _state(hass, ids["weight"])
+        assert weight.attributes["stale"] is (not corrected)
+        if corrected:
+            assert _state(hass, ids["annual"]).state == STATE_UNAVAILABLE
+            freezer.tick(timedelta(hours=1))
+            api.period_usage_and_costs.side_effect = None
+            api.period_usage_and_costs.return_value = monthly_usage(date(2026, 1, 1), 2)
+            await coordinator.async_refresh()
+            assert _requests(api)[-2:] == [("test-site", "2026-01")] * 2
+            assert float(_state(hass, ids["annual"]).state) == pytest.approx(730)
 
 
 @pytest.mark.usefixtures("recorder_db_url")
@@ -1030,14 +1033,16 @@ async def test_shared_annual_fetch_survives_one_cancelled_consumer(
                 with pytest.raises(asyncio.CancelledError):
                     await first
                 release.set()
-                assert await other is year
+                result = await other
+                assert isinstance(result, AnnualUsage)
+                assert result.usage is year
         finally:
             release.set()
             for task in (first, other):
                 task.cancel()
             await asyncio.gather(first, other, return_exceptions=True)
     assert _requests(api) == [("test-site", "2025")]
-    assert await stats.async_fetch_usage_year("2025") is year
+    assert (await stats.async_fetch_usage_year("2025")).usage is year
     assert _requests(api) == [("test-site", "2025")] * 2
 
 
@@ -1082,3 +1087,123 @@ async def test_newly_enabled_gas_reuses_calendar_year_batch(
     restored = _state(hass, ids["weight"])
     assert restored.state == original.state
     assert restored.attributes["last_verified"] == original.attributes["last_verified"]
+
+
+async def test_reloaded_entry_shares_history_store_until_removal(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Serialize writes across reloads while isolating unrelated entries."""
+    freezer.move_to(_START)
+    api = _api()
+    entry = _entry(hass)
+    _enable(hass, entry)
+    original = await _start(hass, entry, api)
+    store = usage_history_store(hass, entry.entry_id)
+    assert original._store is store
+    assert store is not usage_history_store(hass, "different-entry")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    replacement = await _start(hass, entry, api)
+    assert replacement is not original
+    assert replacement._store is store
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await store.async_load() is None
+    assert usage_history_store(hass, entry.entry_id) is not store
+
+
+async def test_late_gas_repair_keeps_original_electricity_deadline(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """An unrelated gas repair at day 29.5 must not delay the day 30 recheck."""
+    freezer.move_to(_START)
+    api = _api(("ELECTRICITY", "GAS"))
+    api.invoices.return_value = Invoices([_invoice(2025, 1)])
+    entry = _entry(hass)
+    _enable(hass, entry)
+    er.async_get(hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_usage_profile_gas_weight",
+        config_entry=entry,
+        suggested_object_id="gas_weight",
+    )
+    coordinator = await _start(hass, entry, api)
+    first = monthly_usage(date(2025, 1, 1))
+    api.period_usage_and_costs.side_effect = None
+    api.period_usage_and_costs.return_value = replace(
+        first, gas=first.electricity, electricity=None
+    )
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        freezer.move_to(_START + timedelta(days=29, hours=12))
+        await coordinator.async_refresh()
+        assert _requests(api) == [("test-site", "2025-01")] * 2
+        freezer.move_to(_START + timedelta(days=30))
+        await coordinator.async_refresh()
+        assert _requests(api) == [("test-site", "2025-01")] * 3
+        freezer.tick(timedelta(hours=1))
+        await coordinator.async_refresh()
+        assert _requests(api) == [("test-site", "2025-01")] * 3
+        freezer.move_to(_START + timedelta(days=31))
+        await coordinator.async_refresh()
+        assert _requests(api) == [("test-site", "2025-01")] * 4
+
+
+async def test_late_history_join_drops_pre_correction_annual_month(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A late joiner must use the original invoice versions of an in-flight call."""
+    freezer.move_to(_START)
+    api = _api()
+    records = [_invoice(2025, i) for i in range(1, 13)]
+    entry = _entry(hass)
+    _enable(hass, entry)
+    # Start without a candidate, then make the full calendar year available.
+    api.invoices.return_value = Invoices([])
+    coordinator = await _start(hass, entry, api)
+    source = entry.runtime_data.invoice_coordinator
+    source.async_set_updated_data({**source.data, DATA_INVOICES: Invoices(records)})
+    stats = entry.runtime_data.statistics_coordinator
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def hold(site: str, period: str) -> PeriodUsageAndCosts:
+        """Return the requested year only when the second consumer is waiting."""
+        started.set()
+        async with asyncio.timeout(5):
+            await release.wait()
+        return annual_usage(2025)
+
+    api.period_usage_and_costs.side_effect = hold
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        initial = hass.async_create_task(
+            stats._async_fetch_optional_insight_usage("2025"), eager_start=True
+        )
+        tasks: list[asyncio.Task[Any]] = [initial]
+        try:
+            async with asyncio.timeout(3):
+                await started.wait()
+                records[2] = replace(records[2], TotalAmount=700)
+                tasks.append(
+                    hass.async_create_task(
+                        coordinator.async_refresh(), eager_start=True
+                    )
+                )
+                release.set()
+                await asyncio.gather(*tasks)
+        finally:
+            release.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert _requests(api) == [("test-site", "2025")]
+        saved = await usage_history_store(hass, entry.entry_id).async_load()
+        assert saved is not None
+        assert isinstance(saved["months"], dict)
+        assert "2025-03-01" not in saved["months"]
+        assert len(saved["months"]) == 11
+        freezer.tick(timedelta(hours=1))
+        api.period_usage_and_costs.side_effect = (
+            _api().period_usage_and_costs.side_effect
+        )
+        await coordinator.async_refresh()
+        assert _requests(api)[-1] == ("test-site", "2025-03")
