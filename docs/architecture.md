@@ -30,7 +30,10 @@ or a single complete meter day cannot establish full coverage.
 
 The optional history coordinator groups closed invoice months by calendar
 year. It can reuse a fresh annual Insight result for the same entry, site,
-year and invoice revisions. Concurrent consumers share one SDK request.
+year and invoice revisions. Concurrent consumers share one SDK request
+and the invoice revisions captured before it started. If a bill changes
+while the request is in flight, only the unaffected months can be saved,
+including when a second consumer joined after the correction.
 The worker uses the typed data behind the `electricity.items`, `gas.items`
 and `feed_in.items` attributes without reading sensor states, changing the
 Insight period or writing intervals to Recorder.
@@ -53,6 +56,8 @@ have no effect on physical usage.
 The private, versioned Home Assistant store holds monthly volumes and units,
 check times, fingerprints and a flag for observed export scoped to the entry
 and site. Each fetch retains volumes only for enabled streams.
+Reloads reuse the same storage instance to serialize writes for that
+entry. Removing the entry releases the instance after pending writes.
 A positive daily export can set the flag before a profile is enabled.
 No daily record or raw site identifier is saved. Removing the
 entry deletes the store. See the [rollback instructions](troubleshooting.md#rolling-back-seasonal-usage-history)
