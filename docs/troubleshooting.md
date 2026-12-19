@@ -35,6 +35,48 @@ If the problem persists:
 2. Reconfigure the integration.
 3. Verify your Frank Energie credentials.
 
+### Missing seasonal usage estimates
+
+1. Check that the selected site has an authenticated contract and the
+   desired profile entities are enabled on the Insight device. Allow time
+   for [history retrieval](update_frequency.md#seasonal-usage-history).
+2. A monthly weight requires one full prior calendar year with twelve
+   verified monthly volumes in the same unit and a positive annual total.
+   Check `reference_years`, `year_count` and `monthly_weights` on the
+   current-month estimate. A renewal during the year still allows all
+   twelve months to count if the selected site's invoices and measured
+   usage cover them across contracts.
+   Provider access to older years and interval detail can vary. If the
+   annual response lacks usable time boundaries, the integration checks
+   individual months over subsequent refreshes. Totals alone cannot
+   establish coverage. You can inspect a year in Insight without changing
+   the profile. A year containing twelve rows may still have missing dates.
+3. Forecasts also require a continuous run of closed months from January
+   with a positive combined share. January has no forecast yet. A measured
+   zero counts, including a winter month without export.
+4. Check `through` and `ytd_complete` before using a projection. If `stale`
+   is true, the last verification time helps identify older inputs. A changed
+   invoice can temporarily invalidate a previously usable year.
+
+### Rolling back seasonal usage history
+
+Older versions cannot delete the monthly cache and recovery dates when you remove
+an entry. Upgrading again will not repeat that removal. Make a secure
+backup before downgrading.
+
+- If you plan to remove the entry, do so while the installed version still
+  supports seasonal history. Home Assistant then deletes its cache automatically.
+- To keep the entry, disable the profile entities and privately verify its
+  exact config entry ID. Stop Home Assistant before starting the older
+  version. The two private files are `.storage/frank_energie_usage_history_<entry_id>`
+  and `.storage/frank_energie_usage_recovery_<entry_id>` in your configuration
+  directory. Replace `<entry_id>` with that ID. Removing the first file clears
+  the rebuildable monthly cache. Removing the second discards any pending
+  Recorder retries. Allow those to finish before cleanup.
+- If you already removed the entry on an older version, use the same
+  stopped-system cleanup only if you can verify the original ID from a
+  trusted backup. Never guess the ID, use wildcards or edit `core.config_entries`.
+
 ## Tomorrow's Prices Are Missing
 
 This is usually expected behavior.

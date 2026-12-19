@@ -178,6 +178,46 @@ These changing snapshots are **not cumulative Energy Dashboard meters**.
 The separate Recorder Energy Dashboard History import is unaffected.
 See [Insight examples](examples.md#insight-selecting-a-day-month-or-year).
 
+### Seasonal usage profiles
+
+Open the **Insight** device under **Settings → Devices & services → Frank
+Energie**. Enable the individual entities you need from the disabled entities
+list. The integration offers these four snapshots for each known electricity
+or gas contract. Electricity feed-in appears separately after a positive
+export reading in kWh. The integration remembers this for the selected site,
+so a day without export does not hide these entities after a restart.
+
+| Entity | Meaning |
+| --- | --- |
+| Share this month | Mean historical share of the calendar month's annual usage, in percent |
+| Estimated annual usage | Measured usage since January divided by the historical share of those months |
+| Estimated usage this month | Annual estimate multiplied by this month's share |
+| Estimated remaining usage | Annual estimate minus measured usage through the last included month |
+
+Electricity and export use kWh. Gas uses the latest verified unit, either
+m³ or kWh. The integration never converts between them. The estimates are
+independent of your selected Insight period, prices and provider forecasts.
+They have no cumulative state class and should stay out of energy meter totals.
+
+The share and current-month estimate sensors show all twelve percentages
+in `monthly_weights` (keys `01` to `12`), `first_year`, `year_count`, `excluded_years` and the
+most recent 20 `reference_years`. The calculation gives every
+eligible year equal weight, including verified years under earlier contracts
+at this site. The display limit applies only to the list of years.
+The current-month estimate uses closed months only. A refresh during
+December can still show a cutoff of November 30. December readings will
+enter the history once the complete month has been verified.
+
+Forecast attributes show the included volume (`actual`), percentage
+(`covered_weight`), inclusive cutoff (`through`) and whether every closed
+month since January is included (`ytd_complete`). All four sensors show the
+most recent successful month verification for that stream (`last_verified`).
+The `stale` flag indicates a pending source failure or a reading that
+has reached its 30-day recheck deadline.
+
+See the [calculation example](examples.md#seasonal-usage-example) and
+[availability checks](troubleshooting.md#missing-seasonal-usage-estimates).
+
 ### Cost Entities
 
 Cost entities may include:

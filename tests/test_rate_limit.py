@@ -24,6 +24,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from python_frank_energie import FrankEnergie
 from python_frank_energie.exceptions import (
     AuthException,
+    FrankEnergieException,
     RateLimitException,
     RequestException,
 )
@@ -151,6 +152,59 @@ async def test_resource_cooldown_and_recovery(clock: MagicMock) -> None:
     clock.return_value = 220.0
     assert await state.async_call("invoices", request) == "recovered"
     assert request.await_count == 2
+
+
+@pytest.mark.parametrize("operation", ["PeriodUsageAndCosts", "RenewToken"])
+async def test_real_sdk_history_throttle_blocks_daily_usage(
+    clock: MagicMock, operation: str
+) -> None:
+    """Keep the deadline when the SDK wraps a monthly query failure."""
+    state = RateLimitState()
+    limit = RateLimitException(operation, retry_after=120)
+    response = {"data": {"periodUsageAndCosts": {"_id": "recovered"}}}
+    query = AsyncMock(side_effect=[limit, response])
+    resource = "period_usage_and_costs"
+    api = FrankEnergie(auth_token="synthetic")
+    with patch.object(api, "_query", query):
+        with pytest.raises(RateLimitException) as raised:
+            await state.async_call(
+                resource, lambda: api.period_usage_and_costs("test-site", "2025-01")
+            )
+        assert raised.value is limit
+        clock.return_value = 150.0
+        with pytest.raises(RateLimitException) as blocked:
+            await state.async_call(
+                resource, lambda: api.period_usage_and_costs("test-site", "2026-07-19")
+            )
+        assert blocked.value.retry_after == 70
+        query.assert_awaited_once()
+        invoices = AsyncMock(return_value="available")
+        if operation == "RenewToken":
+            with pytest.raises(RateLimitException):
+                await state.async_call("invoices", invoices)
+            invoices.assert_not_awaited()
+        else:
+            assert await state.async_call("invoices", invoices) == "available"
+        clock.return_value = 220.0
+        await state.async_call(
+            resource, lambda: api.period_usage_and_costs("test-site", "2026-07-19")
+        )
+    assert [call.args[0].variables["date"] for call in query.await_args_list] == [
+        "2025-01",
+        "2026-07-19",
+    ]
+
+
+async def test_usage_error_text_does_not_create_a_cooldown() -> None:
+    """Keep unrelated SDK errors intact even when they mention rate limiting."""
+    state = RateLimitState()
+    failure = FrankEnergieException("Rate limit exceeded")
+    failure.__cause__ = ValueError("Invalid response")
+    request = AsyncMock(side_effect=[failure, "ok"])
+    with pytest.raises(FrankEnergieException) as raised:
+        await state.async_call("period_usage_and_costs", request)
+    assert raised.value is failure
+    assert await state.async_call("period_usage_and_costs", request) == "ok"
 
 
 @pytest.mark.parametrize("retry_after", [None, 0.0])

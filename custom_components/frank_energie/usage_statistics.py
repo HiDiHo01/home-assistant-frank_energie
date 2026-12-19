@@ -3,9 +3,9 @@
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Final
@@ -26,44 +26,151 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 from python_frank_energie.models import EnergyCategory, PeriodUsageAndCosts, UsageItem
 from sqlalchemy.exc import SQLAlchemyError
 
 from .const import DOMAIN, TIMEZONE_AMSTERDAM
+from .usage_intervals import usage_bounds
 
 _LOGGER = logging.getLogger(__name__)
-_LOCAL_ZONE: Final = ZoneInfo(TIMEZONE_AMSTERDAM)
 _HOUR: Final = timedelta(hours=1)
 _INTERVAL_LENGTHS: Final = (timedelta(minutes=15), _HOUR)
 _ENERGY_UNIT: Final = UnitOfEnergy.KILO_WATT_HOUR
 _VOLUME_UNIT: Final = UnitOfVolume.CUBIC_METERS
 _COST_UNIT: Final = "EUR"
 _USAGE_UNITS: Final = {"kwh": _ENERGY_UNIT, "m3": _VOLUME_UNIT, "m³": _VOLUME_UNIT}
-_UNIT_CLASSES: Final = {
+_UNIT_CLASSES: Final[dict[str, str]] = {
     _ENERGY_UNIT: EnergyConverter.UNIT_CLASS,
     _VOLUME_UNIT: VolumeConverter.UNIT_CLASS,
 }
-_IMPORT_LOCKS_KEY: Final = f"{DOMAIN}_usage_import_locks"
+_IMPORT_STATE_KEY: Final = f"{DOMAIN}_usage_import_state"
+
+
+@dataclass(slots=True)
+class _ImportState:
+    """Serialize Recorder imports and keep recovery dates private per entry."""
+
+    store: Store[dict[str, dict[str, str]]]
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    queue_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    deferred: dict[str, dict[date, datetime]] = field(default_factory=dict)
+    loaded: bool = False
+    dirty: bool = False
+
+
+def _import_state(hass: HomeAssistant, entry: ConfigEntry) -> _ImportState:
+    """Look up the shared Recorder state for one entry."""
+    states: dict[str, _ImportState] = hass.data.setdefault(_IMPORT_STATE_KEY, {})
+    if entry.entry_id not in states:
+        states[entry.entry_id] = _ImportState(
+            Store(hass, 1, f"{DOMAIN}_usage_recovery_{entry.entry_id}", private=True)
+        )
+    return states[entry.entry_id]
 
 
 def _import_lock(hass: HomeAssistant, entry: ConfigEntry) -> asyncio.Lock:
     """Share one Recorder import lock across coordinators for this entry."""
-    locks: dict[str, asyncio.Lock] = hass.data.setdefault(_IMPORT_LOCKS_KEY, {})
-    return locks.setdefault(entry.entry_id, asyncio.Lock())
+    return _import_state(hass, entry).lock
 
 
-def remove_import_lock(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Forget an entry's import lock only when the entry is permanently removed."""
-    hass.data.get(_IMPORT_LOCKS_KEY, {}).pop(entry.entry_id, None)
+def _restore_dates(records: object) -> dict[date, datetime]:
+    """Accept only dated retry markers with a timezone-aware deadline."""
+    result: dict[date, datetime] = {}
+    if not isinstance(records, dict):
+        return result
+    for raw_day, raw_deadline in records.items():
+        try:
+            day = date.fromisoformat(raw_day)
+            deadline = datetime.fromisoformat(raw_deadline)
+        except (TypeError, ValueError):
+            continue
+        if deadline.tzinfo is not None:
+            result[day] = deadline
+    return result
 
 
-def _current_import_owner(entry: ConfigEntry, owner: object | None) -> bool:
-    """Reject a stale coordinator after the entry has published a replacement."""
+def _merge_recovery_dates(state: _ImportState, saved: Mapping[str, object]) -> None:
+    """Merge a late store read with dates retained after a transient I/O failure."""
+    for key, records in saved.items():
+        if (
+            not isinstance(key, str)
+            or len(key) != 64
+            or not all(char in "0123456789abcdef" for char in key)
+        ):
+            continue
+        pending = state.deferred.setdefault(key, {})
+        for day, deadline in _restore_dates(records).items():
+            pending.setdefault(day, deadline)
+
+
+async def async_deferred_usage_days(
+    hass: HomeAssistant, entry: ConfigEntry, site_reference: str
+) -> dict[date, datetime]:
+    """Restore only the selected site's dates without persisting site references."""
+    state = _import_state(hass, entry)
+    scope = sha256(site_reference.encode()).hexdigest()
+    async with state.queue_lock:
+        if not state.loaded:
+            try:
+                saved = await state.store.async_load()
+            except (HomeAssistantError, OSError) as err:
+                _LOGGER.warning(
+                    "Unable to load usage recovery dates (%s)", type(err).__name__
+                )
+                return state.deferred.setdefault(scope, {})
+            if isinstance(saved, dict):
+                _merge_recovery_dates(state, saved)
+            state.loaded = True
+        if state.dirty:
+            await _async_flush_usage_days(state)
+        return state.deferred.setdefault(scope, {})
+
+
+async def async_save_usage_days(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Save only recovery days and deadlines, without readings or identifiers."""
+    state = _import_state(hass, entry)
+    async with state.queue_lock:
+        state.dirty = True
+        if state.loaded:
+            await _async_flush_usage_days(state)
+
+
+async def _async_flush_usage_days(state: _ImportState) -> None:
+    """Write the merged queue under queue_lock and retry failures on next access."""
+    payload = {
+        key: {day.isoformat(): retry.isoformat() for day, retry in days.items()}
+        for key, days in state.deferred.items()
+        if days
+    }
+    try:
+        await state.store.async_save(payload)
+    except (HomeAssistantError, OSError) as err:
+        _LOGGER.warning("Unable to save usage recovery dates (%s)", type(err).__name__)
+    else:
+        state.dirty = False
+
+
+async def async_remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the private retry dates and locks on permanent entry removal."""
+    state = _import_state(hass, entry)
+    async with state.queue_lock:
+        await state.store.async_remove()
+        hass.data[_IMPORT_STATE_KEY].pop(entry.entry_id, None)
+
+
+def _current_import_owner(
+    entry: ConfigEntry, owner: object | None, site_reference: str
+) -> bool:
+    """Reject a stale coordinator or a replaced site before writing statistics."""
     if owner is None:
         return True
     runtime = getattr(entry, "runtime_data", None)
-    return getattr(runtime, "statistics_coordinator", None) is owner
+    return (
+        getattr(runtime, "statistics_coordinator", None) is owner
+        and entry.data.get("site_reference") == site_reference
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,41 +182,6 @@ class _UsageInterval:
     unit: str
     usage: float
     costs: float
-
-
-def _utc_time(value: datetime) -> datetime | None:
-    """Resolve an offset or an unambiguous Amsterdam wall time to UTC."""
-    if value.utcoffset() is not None:
-        return value.astimezone(UTC)
-    local = value.replace(tzinfo=_LOCAL_ZONE, fold=0)
-    if local.utcoffset() != local.replace(fold=1).utcoffset():
-        return None
-    return local.astimezone(UTC)
-
-
-def _clock_bounds(item: UsageItem) -> tuple[datetime, datetime]:
-    """Combine separate provider date and clock fields across midnight."""
-    day = date.fromisoformat(item.date)
-    start_clock = time.fromisoformat(item.from_time)
-    if item.till_time in {"24:00", "24:00:00"}:
-        return datetime.combine(day, start_clock), datetime.combine(
-            day + timedelta(days=1), time.min
-        )
-    end_clock = time.fromisoformat(item.till_time)
-    end_day = day
-    if end_clock.replace(tzinfo=None) <= start_clock.replace(tzinfo=None):
-        end_day += timedelta(days=1)
-    return datetime.combine(day, start_clock), datetime.combine(end_day, end_clock)
-
-
-def _usage_bounds(item: UsageItem) -> tuple[datetime | None, datetime | None]:
-    """Read ISO timestamps or provider date and clock fields."""
-    try:
-        start = datetime.fromisoformat(item.from_time)
-        end = datetime.fromisoformat(item.till_time)
-    except ValueError:
-        start, end = _clock_bounds(item)
-    return _utc_time(start), _utc_time(end)
 
 
 def _usage_interval(
@@ -130,7 +202,7 @@ def _usage_interval(
     ):
         return None
     try:
-        start, end = _usage_bounds(item)
+        start, end = usage_bounds(item)
     except (ValueError, OverflowError):
         return None
     if start is None or end is None or end > now_utc:
@@ -185,7 +257,8 @@ def _usage_series(
     site_reference: str,
     usage: PeriodUsageAndCosts,
     now_utc: datetime,
-) -> Iterator[tuple[StatisticMetaData, dict[datetime, float]]]:
+    day: date | None,
+) -> Iterator[tuple[str, StatisticMetaData, dict[datetime, float]]]:
     """Create independent series for each site, direction, and measurement unit."""
     site_key = sha256(f"{entry.entry_id}\0{site_reference}".encode()).hexdigest()[:24]
     categories = (
@@ -206,11 +279,17 @@ def _usage_series(
         for hour, unit, amount, cost in _completed_usage_hours(
             category, now_utc, gas=kind == "gas"
         ):
+            if (
+                day is not None
+                and hour.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date() != day
+            ):
+                continue
             amounts[unit][hour] = amount
             costs[hour] = cost
         for unit, measurements in amounts.items():
             unit_key = "kwh" if unit == _ENERGY_UNIT else "m3"
             yield (
+                kind.upper(),
                 _metadata(
                     f"{kind}_usage_{unit_key}_{site_key}",
                     f"{entry.title} {usage_name}",
@@ -220,6 +299,7 @@ def _usage_series(
             )
         if costs:
             yield (
+                kind.upper(),
                 _metadata(
                     f"{kind}_cost_{site_key}",
                     f"{entry.title} {cost_name}",
@@ -285,20 +365,23 @@ async def async_record_period_usage(
     now_utc: datetime,
     *,
     owner: object | None = None,
-) -> None:
-    """Import completed hours, serialized across entry reloads and coordinators."""
+    day: date | None = None,
+    required: set[str] | None = None,
+) -> bool:
+    """Queue available readings and confirm coverage of all required contracts."""
     try:
-        series = list(_usage_series(entry, site_reference, usage, now_utc))
+        series = list(_usage_series(entry, site_reference, usage, now_utc, day))
         if not series:
-            return
+            return False
         recorder = get_instance(hass)
         async with asyncio.timeout(10), _import_lock(hass, entry):
             # A retired coordinator must never overwrite the replacement's data.
-            if not _current_import_owner(entry, owner):
-                return
+            if not _current_import_owner(entry, owner, site_reference):
+                return False
             # Read and queue all series under the same entry-scoped lock.
             await recorder.async_block_till_done()
-            for metadata, measurements in series:
+            prepared: list[tuple[StatisticMetaData, list[StatisticData]]] = []
+            for _, metadata, measurements in series:
                 try:
                     previous_sum, recorded = await recorder.async_add_executor_job(
                         _saved_usage, hass, metadata["statistic_id"], min(measurements)
@@ -310,9 +393,16 @@ async def async_record_period_usage(
                     )
                     continue
                 recorded.update(measurements)
-                async_add_external_statistics(
-                    hass, metadata, _cumulative_usage(recorded, previous_sum)
-                )
+                prepared.append((metadata, _cumulative_usage(recorded, previous_sum)))
+            # Reads yield to other tasks. Recheck ownership once before the
+            # synchronous batch so a reload cannot split usage from its costs.
+            if not _current_import_owner(entry, owner, site_reference):
+                return False
+            for metadata, statistics in prepared:
+                async_add_external_statistics(hass, metadata, statistics)
+            return len(prepared) == len(series) and (required or set()).issubset(
+                kind for kind, _, _ in series
+            )
     except (
         HomeAssistantError,
         KeyError,
@@ -324,3 +414,4 @@ async def async_record_period_usage(
         _LOGGER.warning(
             "Unable to import Frank Energie usage statistics (%s)", type(err).__name__
         )
+        return False

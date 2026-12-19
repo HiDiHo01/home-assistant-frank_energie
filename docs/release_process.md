@@ -322,6 +322,8 @@ After release:
 - Verify HACS availability.
 - Verify installation works.
 - Verify upgrade path works.
+- Verify [seasonal history cleanup](troubleshooting.md#rolling-back-seasonal-usage-history)
+  before rolling back to a version that predates the private usage cache.
 - Monitor issue reports.
 - Monitor regression reports.
 

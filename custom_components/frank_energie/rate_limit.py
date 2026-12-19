@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from python_frank_energie import FrankEnergie
-from python_frank_energie.exceptions import RateLimitException
+from python_frank_energie.exceptions import FrankEnergieException, RateLimitException
 
 from .const import DOMAIN
 
@@ -48,6 +48,20 @@ class RateLimitState:
         """
         self._check("login")
 
+    def _remember(self, resource: str, error: RateLimitException) -> None:
+        """Retain the longest provider deadline for this resource or shared renewal."""
+        if error.retry_after is None:
+            return
+        key = (
+            "renew_token"
+            if error.operation_name == FrankEnergie.RENEW_TOKEN_OPERATIONNAME
+            else resource
+        )
+        deadline = monotonic() + error.retry_after
+        previous = self._cooldowns.get(key)
+        if previous is None or deadline > previous.deadline:
+            self._cooldowns[key] = _Cooldown(deadline, error.operation_name)
+
     async def async_call[T](
         self,
         resource: str,
@@ -67,18 +81,17 @@ class RateLimitState:
         try:
             return await request()
         except RateLimitException as err:
-            key = (
-                "renew_token"
-                if err.operation_name == FrankEnergie.RENEW_TOKEN_OPERATIONNAME
-                else resource
-            )
-            if err.retry_after is not None:
-                deadline = monotonic() + err.retry_after
-                previous = self._cooldowns.get(key)
-                # Concurrent responses must not shorten an existing cooldown.
-                if previous is None or deadline > previous.deadline:
-                    self._cooldowns[key] = _Cooldown(deadline, err.operation_name)
+            self._remember(resource, err)
             raise
+        except FrankEnergieException as err:
+            # The pinned SDK wraps period query errors with an explicit cause.
+            cause = err.__cause__
+            if resource != "period_usage_and_costs" or not isinstance(
+                cause, RateLimitException
+            ):
+                raise
+            self._remember(resource, cause)
+            raise cause from None
 
 
 @dataclass(kw_only=True)

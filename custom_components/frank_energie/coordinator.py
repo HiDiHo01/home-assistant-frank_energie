@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
 from homeassistant.components.persistent_notification import async_create
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
     CONF_ACCESS_TOKEN,
     CONF_PASSWORD,
@@ -138,6 +138,7 @@ from .helpers import (
 from .rate_limit import get_rate_limit_state, rate_limit_update_failed
 from .mutation_queue import MutationQueue
 from .repairs import async_process_device_inventory
+from .usage_history import InsightYear
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1429,7 +1430,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     async def _fetch_period_usage(
         self, start_date: date | str
     ) -> PeriodUsageAndCosts | None:
-        """Fetch period usage and costs from the API."""
+        """Fetch period usage without logging provider messages or account details."""
         if not self.api.is_authenticated:
             _LOGGER.debug(
                 "Skipping period usage fetch because the client is not authenticated"
@@ -1448,20 +1449,12 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         except RateLimitException:
             raise
         except AuthException as ex:
-            _LOGGER.warning("Authentication failed while fetching period usage: %s", ex)
+            _LOGGER.warning(
+                "Period usage authentication failed (%s)", type(ex).__name__
+            )
             return None
         except (RequestException, FrankEnergieException, ClientError) as ex:
-            error_msg = str(ex).lower()
-            if "no reading dates" in error_msg:
-                _LOGGER.debug(
-                    "No usage data available yet (typical for none IN_DELIVERY sites): %s",
-                    ex,
-                )
-            else:
-                _LOGGER.debug(
-                    "No period usage data available (normal for none IN_DELIVERY sites): %s",
-                    ex,
-                )
+            _LOGGER.debug("Period usage unavailable (%s)", type(ex).__name__)
             return None
 
     async def _fetch_user_smart_hvac(self, user_data: User) -> None:
@@ -4857,8 +4850,27 @@ class FrankEnergieVehicleCoordinator(FrankEnergieCoordinator):
             raise UpdateFailed(f"Failed to fetch vehicle data: {err}") from err
 
 
+@dataclass(frozen=True, slots=True)
+class AnnualUsage:
+    """Pair a shared result with the billing snapshot from before the SDK call."""
+
+    usage: PeriodUsageAndCosts | None
+    stamp: InsightYear | None
+
+
+@dataclass(slots=True)
+class _YearCall:
+    """Track active consumers so a cancelled refresh cannot cancel another one."""
+
+    task: asyncio.Task[PeriodUsageAndCosts | None]
+    stamp: InsightYear | None
+    consumers: int = 0
+
+
 class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
     """Coordinator for monthly statistics and usage, independent of invoices."""
+
+    config_entry: ConfigEntry
 
     def __init__(
         self,
@@ -4874,6 +4886,9 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         self._month_insights_site_reference: str | None = None
         self._month_insights_period: str | None = None
         self._usage_lock = asyncio.Lock()
+        self._last_daily_fetch: tuple[str, date] | None = None
+        self.insight_year: InsightYear | None = None
+        self._year_requests: dict[tuple[str, str], _YearCall] = {}
         _LOGGER.debug("Initializing %s (country_code=%s)", self.name, self.country_code)
         self.settings_coordinator = settings_coordinator
         self.update_interval = timedelta(
@@ -4882,30 +4897,169 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             )
         )
 
+    def _owns_usage_site(self, site: str) -> bool:
+        """Reject a superseded coordinator or a selection changed during a fetch."""
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        return (
+            self.site_reference == site
+            and getattr(runtime, "statistics_coordinator", None) is self
+        )
+
+    def _mark_usage_delay(
+        self, pending: dict[date, datetime], site: str, error: RateLimitException
+    ) -> datetime:
+        """Track local dates that may pass without a poll during an optional call's limit."""
+        now = datetime.now(UTC)
+        delay = error.retry_after
+        if delay is None or not math.isfinite(delay) or delay <= 0:
+            return now
+        # Bound local bookkeeping for malformed or extreme Retry-After headers.
+        # The API client's actual provider deadline is never shortened here.
+        deadline = now + timedelta(
+            seconds=min(delay, timedelta(days=366).total_seconds())
+        )
+        zone = ZoneInfo(TIMEZONE_AMSTERDAM)
+        day = now.astimezone(zone).date() - timedelta(days=1)
+        if self._last_daily_fetch == (site, day):
+            day += timedelta(days=1)
+        until = deadline.astimezone(zone).date()
+        while day < until:
+            pending[day] = max(pending.get(day, deadline), deadline)
+            day += timedelta(days=1)
+        return deadline
+
+    async def async_note_usage_cooldown(
+        self, site: str, error: RateLimitException
+    ) -> None:
+        """Remember dates at the source of a history limit, even if polling stops."""
+        if "recorder" not in self.hass.config.components or not self._owns_usage_site(
+            site
+        ):
+            return
+        from .usage_statistics import async_deferred_usage_days, async_save_usage_days
+
+        pending = await async_deferred_usage_days(self.hass, self.config_entry, site)
+        if not self._owns_usage_site(site):
+            return
+        before = pending.copy()
+        self._mark_usage_delay(pending, site, error)
+        if pending != before:
+            await async_save_usage_days(self.hass, self.config_entry)
+
+    async def _async_record_usage_day(
+        self, site: str, day: date, usage: PeriodUsageAndCosts, now_utc: datetime
+    ) -> bool:
+        """Record valid hours and require each selected site's contracted stream."""
+        from .usage_statistics import async_record_period_usage
+
+        delivery = (self.settings_coordinator.data or {}).get(DATA_DELIVERY_SITE)
+        if not isinstance(delivery, DeliverySite) or delivery.reference != site:
+            return False
+        return await async_record_period_usage(
+            self.hass,
+            self.config_entry,
+            site,
+            usage,
+            now_utc,
+            owner=self,
+            day=day,
+            required=known_site_contracts(delivery),
+        )
+
+    async def _async_recover_deferred_usage(
+        self,
+        pending: dict[date, datetime],
+        site: str,
+        current_day: date,
+        now_utc: datetime,
+    ) -> None:
+        """Retry one older throttled date without changing the regular Insight result."""
+        due = min(
+            (
+                (retry_at, day)
+                for day, retry_at in pending.items()
+                if day < current_day and retry_at <= now_utc
+            ),
+            default=None,
+        )
+        if due is None or not self._owns_usage_site(site):
+            return
+        _, missed = due
+
+        try:
+            async with asyncio.timeout(20):
+                usage = await self.async_api_call(
+                    "period_usage_and_costs",
+                    self.api.period_usage_and_costs,
+                    site,
+                    missed.isoformat(),
+                )
+        except RateLimitException as err:
+            if self._owns_usage_site(site):
+                pending[missed] = self._mark_usage_delay(pending, site, err)
+            return
+        except (
+            FrankEnergieException,
+            ClientError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+        ) as err:
+            _LOGGER.debug("Deferred usage unavailable (%s)", type(err).__name__)
+            # Let other missed dates go first after a transient failure.
+            if self._owns_usage_site(site):
+                pending[missed] = now_utc
+            return
+        if not self._owns_usage_site(site):
+            return
+        recorded = isinstance(
+            usage, PeriodUsageAndCosts
+        ) and await self._async_record_usage_day(site, missed, usage, now_utc)
+        if not self._owns_usage_site(site):
+            return
+        if recorded:
+            pending.pop(missed, None)
+        else:
+            pending[missed] = now_utc + timedelta(days=1)
+
     async def _async_fetch_and_record_usage(
         self, start_date: date, now_utc: datetime
     ) -> PeriodUsageAndCosts | None:
-        """Keep a usage fetch and its optional Recorder import in order."""
+        """Fetch yesterday first and recover at most one date blocked by history."""
         async with self._usage_lock:
-            site_reference = self.site_reference
+            site = self.site_reference
             usage = await self._fetch_period_usage(start_date)
             if (
-                isinstance(usage, PeriodUsageAndCosts)
-                and site_reference
-                and self.site_reference == site_reference
-                and "recorder" in self.hass.config.components
+                not site
+                or "recorder" not in self.hass.config.components
+                or not self._owns_usage_site(site)
             ):
-                # Recorder installs optional database dependencies during setup.
-                from .usage_statistics import async_record_period_usage
+                return usage
+            if not isinstance(usage, PeriodUsageAndCosts):
+                return usage
+            # Recorder installs optional database dependencies during setup.
+            from .usage_statistics import (
+                async_deferred_usage_days,
+                async_save_usage_days,
+            )
 
-                await async_record_period_usage(
-                    self.hass,
-                    self.config_entry,
-                    site_reference,
-                    usage,
-                    now_utc,
-                    owner=self,
-                )
+            pending = await async_deferred_usage_days(
+                self.hass, self.config_entry, site
+            )
+            if not self._owns_usage_site(site):
+                return usage
+            before = pending.copy()
+            recorded = await self._async_record_usage_day(
+                site, start_date, usage, now_utc
+            )
+            if not self._owns_usage_site(site):
+                return usage
+            if recorded:
+                self._last_daily_fetch = (site, start_date)
+                pending.pop(start_date, None)
+            await self._async_recover_deferred_usage(pending, site, start_date, now_utc)
+            if pending != before and self._owns_usage_site(site):
+                await async_save_usage_days(self.hass, self.config_entry)
             return usage
 
     @property
@@ -4933,11 +5087,43 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         )
         await self.async_request_refresh()
 
+    async def async_fetch_usage_year(self, year: str) -> AnnualUsage:
+        """Share an annual result and its original invoice snapshot across callers."""
+        site = self.site_reference
+        if not site:
+            return AnnualUsage(None, None)
+        key = (site, year)
+        pending = self._year_requests.get(key)
+        if pending is None:
+            stamp = InsightYear.capture(self.config_entry, site, year)
+            task = self.config_entry.async_create_task(
+                self.hass,
+                self._fetch_period_usage(year),
+                "Frank Energie annual usage",
+            )
+            pending = _YearCall(task, stamp)
+            self._year_requests[key] = pending
+        pending.consumers += 1
+        try:
+            return AnnualUsage(await asyncio.shield(pending.task), pending.stamp)
+        finally:
+            pending.consumers -= 1
+            if not pending.consumers:
+                self._year_requests.pop(key, None)
+                if not pending.task.done():
+                    pending.task.cancel()
+                    await asyncio.gather(pending.task, return_exceptions=True)
+
     async def _async_fetch_optional_insight_usage(
         self, selected_period: str
-    ) -> PeriodUsageAndCosts | None:
-        """Keep selected-period timeouts from interrupting base statistics."""
+    ) -> AnnualUsage | PeriodUsageAndCosts | None:
+        """Preserve annual provenance and isolate optional Insight timeouts."""
         try:
+            if len(selected_period) == 4:
+                if self.config_entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+                    invoices = self.config_entry.runtime_data.invoice_coordinator
+                    await invoices.initial_refresh_complete.wait()
+                return await self.async_fetch_usage_year(selected_period)
             return await self._fetch_period_usage(selected_period)
         except TimeoutError:
             _LOGGER.debug(
@@ -5028,7 +5214,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         return result
 
     async def _async_update_data(self) -> FrankEnergieData:
-        """Fetch monthly data and refresh usage and its hourly statistics."""
+        """Refresh usage and publish annual Insight data with its source snapshot."""
         now_utc = datetime.now(ZoneInfo("UTC"))
         if self._should_skip_api_calls(now_utc):
             _LOGGER.debug("Skipping statistics fetch during maintenance window")
@@ -5067,6 +5253,10 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
                     self._async_fetch_optional_insight_usage(selected_period),
                     self._fetch_month_insights(month_insights_period),
                 )
+            self.insight_year = None
+            if isinstance(insight_usage, AnnualUsage):
+                self.insight_year = insight_usage.stamp
+                insight_usage = insight_usage.usage
             return self._build_statistics_data(
                 data_month_summary=data_month_summary,
                 data_period_usage=data_period_usage,
@@ -5094,6 +5284,14 @@ class FrankEnergieInvoiceCoordinator(FrankEnergieStatisticsCoordinator):
         """Initialize invoice polling without adding another polling setting."""
         super().__init__(hass, config_entry, api, settings_coordinator)
         self.name = "Frank Energie invoice coordinator"
+        self.initial_refresh_complete = asyncio.Event()
+
+    async def async_refresh_initial_invoices(self) -> None:
+        """Release annual Insight after the first invoice snapshot or failure."""
+        try:
+            await self.async_refresh()
+        finally:
+            self.initial_refresh_complete.set()
 
     async def _async_update_data(self) -> FrankEnergieData:
         """Keep previous invoices on a failed refresh and report unavailability."""
