@@ -970,7 +970,8 @@ async def test_initial_year_waits_for_billing_snapshot(
         if period == "2026-02-14":
             asyncio.get_running_loop().call_soon(daily.set)
             return None
-        assert site == "test-site" and period == "2025"
+        assert site == "test-site"
+        assert period == "2025"
         published = entry.runtime_data.invoice_coordinator.data.get(DATA_INVOICES)
         snapshots.append(published is invoices)
         year = annual_usage(2025)
