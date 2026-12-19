@@ -92,7 +92,7 @@ class _ProfileSensor(CoordinatorEntity[UsageHistoryCoordinator], SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Keep the twelve weights on one sensor and disclose the forecast cutoff."""
+        """Show the reference profile and distinguish its cutoff from refresh time."""
         status = self.coordinator.data.get(self.entity_description.kind)
         if not status:
             return {}
@@ -101,7 +101,7 @@ class _ProfileSensor(CoordinatorEntity[UsageHistoryCoordinator], SensorEntity):
             "last_verified": status.last_verified.isoformat(),
             "stale": status.stale,
         }
-        if self.entity_description.metric == "weight":
+        if self.entity_description.metric in {"weight", "current_month"}:
             attributes.update(
                 reference_years=list(profile.years[-20:]),
                 first_year=profile.years[0],
@@ -112,7 +112,9 @@ class _ProfileSensor(CoordinatorEntity[UsageHistoryCoordinator], SensorEntity):
                     for index, value in enumerate(profile.weights, 1)
                 },
             )
-        elif forecast := profile.forecast:
+        if self.entity_description.metric != "weight" and (
+            forecast := profile.forecast
+        ):
             attributes.update(
                 through=forecast.through.isoformat(),
                 ytd_complete=next_month(forecast.through) == profile.period,

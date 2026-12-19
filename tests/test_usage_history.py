@@ -1018,6 +1018,44 @@ async def test_year_without_initial_invoices_is_display_only(
     assert float(_state(hass, ids["weight"]).state) == pytest.approx(100 * 28 / 365)
 
 
+@pytest.mark.parametrize("start", [date(2025, 7, 15), date(2026, 1, 15)])
+async def test_usage_history_across_contract_renewals(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, start: date
+) -> None:
+    """Keep earlier years and the renewal month through reload and renewal."""
+    freezer.move_to(_START)
+    api = _api()
+    site = api.UserSites.return_value.deliverySites[1]
+    site.deliveryStartDate = start
+    records = [_invoice(y, m) for y in range(2023, 2026) for m in range(1, 13)]
+    renewal = _invoice(start.year, start.month)
+    api.invoices.return_value = Invoices(
+        [*records, _invoice(2026, 1), replace(renewal, id="second-bill")]
+    )
+    entry = _entry(hass)
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    for _ in range(3):
+        freezer.tick(timedelta(hours=1))
+        await coordinator.async_refresh()
+    requests = _requests(api)
+    assert sorted(requests) == [
+        ("test-site", key) for key in ("2023", "2024", "2025", "2026-01")
+    ]
+    weight = 100 * (28 / 365 * 2 + 29 / 366) / 3
+    assert float(_state(hass, ids["weight"]).state) == pytest.approx(weight)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    site.deliveryStartDate = date(2026, 2, 1)
+    await _start(hass, entry, api)
+    assert _requests(api) == requests
+    attributes = _state(hass, ids["current_month"]).attributes
+    assert attributes["reference_years"] == [2023, 2024, 2025]
+    assert attributes["year_count"] == 3
+    assert attributes["monthly_weights"]["02"] == pytest.approx(weight)
+    assert attributes["through"] == "2026-01-31"
+    assert attributes["actual"] == pytest.approx(31)
+
+
 async def test_three_years_three_requests_and_one_corrected_invoice(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:

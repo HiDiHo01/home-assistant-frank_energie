@@ -199,9 +199,15 @@ m³ or kWh. The integration never converts between them. The estimates are
 independent of your selected Insight period, prices and provider forecasts.
 They have no cumulative state class and should stay out of energy meter totals.
 
-The share sensor provides all twelve percentages in `monthly_weights`
-(keys `01` to `12`), `first_year`, `year_count`, `excluded_years` and the
-most recent 20 `reference_years`. Every eligible year contributes equally.
+The share and current-month estimate sensors show all twelve percentages
+in `monthly_weights` (keys `01` to `12`), `first_year`, `year_count`, `excluded_years` and the
+most recent 20 `reference_years`. The calculation gives every
+eligible year equal weight, including verified years under earlier contracts
+at this site. The display limit applies only to the list of years.
+The current-month estimate uses closed months only. A refresh during
+December can still show a cutoff of November 30. December readings will
+enter the history once the complete month has been verified.
+
 Forecast attributes show the included volume (`actual`), percentage
 (`covered_weight`), inclusive cutoff (`through`) and whether every closed
 month since January is included (`ytd_complete`). All four sensors show the

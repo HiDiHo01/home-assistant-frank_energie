@@ -42,7 +42,10 @@ If the problem persists:
    for [history retrieval](update_frequency.md#seasonal-usage-history).
 2. A monthly weight requires one full prior calendar year with twelve
    verified monthly volumes in the same unit and a positive annual total.
-   A contract that began partway through the year may need more history.
+   Check `reference_years`, `year_count` and `monthly_weights` on the
+   current-month estimate. A renewal during the year still allows all
+   twelve months to count if the selected site's invoices and measured
+   usage cover them across contracts.
    Provider access to older years and interval detail can vary. If the
    annual response lacks usable time boundaries, the integration checks
    individual months over subsequent refreshes. Totals alone cannot
