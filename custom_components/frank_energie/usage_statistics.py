@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Final
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models.statistics import (
@@ -30,7 +31,7 @@ from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 from python_frank_energie.models import EnergyCategory, PeriodUsageAndCosts, UsageItem
 from sqlalchemy.exc import SQLAlchemyError
 
-from .const import DOMAIN
+from .const import DOMAIN, TIMEZONE_AMSTERDAM
 from .usage_intervals import usage_bounds
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class _ImportState:
     queue_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     deferred: dict[str, dict[date, datetime]] = field(default_factory=dict)
     loaded: bool = False
+    dirty: bool = False
 
 
 def _import_state(hass: HomeAssistant, entry: ConfigEntry) -> _ImportState:
@@ -121,6 +123,8 @@ async def async_deferred_usage_days(
             if isinstance(saved, dict):
                 _merge_recovery_dates(state, saved)
             state.loaded = True
+        if state.dirty:
+            await _async_flush_usage_days(state)
         return state.deferred.setdefault(scope, {})
 
 
@@ -128,20 +132,24 @@ async def async_save_usage_days(hass: HomeAssistant, entry: ConfigEntry) -> None
     """Save only recovery days and deadlines, without readings or identifiers."""
     state = _import_state(hass, entry)
     async with state.queue_lock:
-        if not state.loaded:
-            # Do not overwrite an unreadable queue with only the in-memory dates.
-            return
-        payload = {
-            key: {day.isoformat(): retry.isoformat() for day, retry in days.items()}
-            for key, days in state.deferred.items()
-            if days
-        }
-        try:
-            await state.store.async_save(payload)
-        except (HomeAssistantError, OSError) as err:
-            _LOGGER.warning(
-                "Unable to save usage recovery dates (%s)", type(err).__name__
-            )
+        state.dirty = True
+        if state.loaded:
+            await _async_flush_usage_days(state)
+
+
+async def _async_flush_usage_days(state: _ImportState) -> None:
+    """Write the merged queue under queue_lock and retry failures on next access."""
+    payload = {
+        key: {day.isoformat(): retry.isoformat() for day, retry in days.items()}
+        for key, days in state.deferred.items()
+        if days
+    }
+    try:
+        await state.store.async_save(payload)
+    except (HomeAssistantError, OSError) as err:
+        _LOGGER.warning("Unable to save usage recovery dates (%s)", type(err).__name__)
+    else:
+        state.dirty = False
 
 
 async def async_remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -249,7 +257,8 @@ def _usage_series(
     site_reference: str,
     usage: PeriodUsageAndCosts,
     now_utc: datetime,
-) -> Iterator[tuple[StatisticMetaData, dict[datetime, float]]]:
+    day: date | None,
+) -> Iterator[tuple[str, StatisticMetaData, dict[datetime, float]]]:
     """Create independent series for each site, direction, and measurement unit."""
     site_key = sha256(f"{entry.entry_id}\0{site_reference}".encode()).hexdigest()[:24]
     categories = (
@@ -270,11 +279,17 @@ def _usage_series(
         for hour, unit, amount, cost in _completed_usage_hours(
             category, now_utc, gas=kind == "gas"
         ):
+            if (
+                day is not None
+                and hour.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date() != day
+            ):
+                continue
             amounts[unit][hour] = amount
             costs[hour] = cost
         for unit, measurements in amounts.items():
             unit_key = "kwh" if unit == _ENERGY_UNIT else "m3"
             yield (
+                kind.upper(),
                 _metadata(
                     f"{kind}_usage_{unit_key}_{site_key}",
                     f"{entry.title} {usage_name}",
@@ -284,6 +299,7 @@ def _usage_series(
             )
         if costs:
             yield (
+                kind.upper(),
                 _metadata(
                     f"{kind}_cost_{site_key}",
                     f"{entry.title} {cost_name}",
@@ -349,10 +365,12 @@ async def async_record_period_usage(
     now_utc: datetime,
     *,
     owner: object | None = None,
+    day: date | None = None,
+    required: set[str] | None = None,
 ) -> bool:
-    """Return whether all available series were queued for this active entry."""
+    """Queue available readings and confirm coverage of all required contracts."""
     try:
-        series = list(_usage_series(entry, site_reference, usage, now_utc))
+        series = list(_usage_series(entry, site_reference, usage, now_utc, day))
         if not series:
             return False
         recorder = get_instance(hass)
@@ -363,7 +381,7 @@ async def async_record_period_usage(
             # Read and queue all series under the same entry-scoped lock.
             await recorder.async_block_till_done()
             prepared: list[tuple[StatisticMetaData, list[StatisticData]]] = []
-            for metadata, measurements in series:
+            for _, metadata, measurements in series:
                 try:
                     previous_sum, recorded = await recorder.async_add_executor_job(
                         _saved_usage, hass, metadata["statistic_id"], min(measurements)
@@ -382,7 +400,9 @@ async def async_record_period_usage(
                 return False
             for metadata, statistics in prepared:
                 async_add_external_statistics(hass, metadata, statistics)
-            return len(prepared) == len(series)
+            return len(prepared) == len(series) and (required or set()).issubset(
+                kind for kind, _, _ in series
+            )
     except (
         HomeAssistantError,
         KeyError,

@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY, ConfigEntry
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.icon import async_get_icons
+from homeassistant.helpers.storage import Store
 from python_frank_energie.exceptions import RateLimitException, RequestException
 from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -36,7 +37,10 @@ from custom_components.frank_energie.usage_history import (
     UsageHistoryCoordinator,
     usage_history_store,
 )
-from custom_components.frank_energie.usage_statistics import async_deferred_usage_days
+from custom_components.frank_energie.usage_statistics import (
+    async_deferred_usage_days,
+    async_save_usage_days,
+)
 
 from .test_consumption_profile import annual_usage, monthly_usage
 from .test_contract_support import _api_for_contracts
@@ -718,6 +722,9 @@ async def test_history_cooldown_replays_missed_recorder_day_after_midnight(
             days.append(period)
             raise TimeoutError
         days.append(period)
+        if period == "2026-07-18":
+            prior = _reading(first - timedelta(days=1), 0, 0)
+            return PeriodUsageAndCosts("prior", None, _category(prior), None)
         return {"2026-07-19": missed, "2026-07-20": latest}.get(period)
 
     api.period_usage_and_costs.side_effect = usage
@@ -1439,3 +1446,108 @@ async def test_late_history_join_drops_pre_correction_annual_month(
         )
         await coordinator.async_refresh()
         assert _requests(api)[-1] == ("test-site", "2025-03")
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+@pytest.mark.parametrize("failure", ["empty", "write", "partial"])
+async def test_daily_failure_before_midnight_reserves_yesterday(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    failure: str,
+) -> None:
+    """Reserve yesterday when daily recording failed before a history cooldown."""
+    recorder = await async_setup_recorder_instance(hass)
+    now = datetime(2026, 7, 19, 21, 30, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _entry(hass)
+    api = _api(("ELECTRICITY", "GAS") if failure == "partial" else ("ELECTRICITY",))
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    yesterday = now - timedelta(days=1, minutes=30)
+    reading = _category(_reading(yesterday, 1, 0.1))
+    api.period_usage_and_costs.side_effect = None
+    api.period_usage_and_costs.return_value = (
+        None
+        if failure == "empty"
+        else PeriodUsageAndCosts("daily", None, reading, None)
+    )
+    with (
+        patch.object(recorder, "async_add_executor_job", side_effect=TimeoutError)
+        if failure == "write"
+        else nullcontext()
+    ):
+        await stats._async_fetch_and_record_usage(yesterday.date(), now)
+    await stats.async_note_usage_cooldown(
+        "test-site", RateLimitException("PeriodUsageAndCosts", retry_after=3600)
+    )
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
+    assert set(pending) == {yesterday.date(), now.date()}
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+@pytest.mark.parametrize("missing", ["gas", "electricity"])
+async def test_recover_partial_day_without_double_counting(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    missing: str,
+) -> None:
+    """Queue available readings immediately and retry until both streams arrive."""
+    recorder = await async_setup_recorder_instance(hass)
+    now = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _entry(hass)
+    api = _api(("ELECTRICITY", "GAS"))
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    missed = now - timedelta(days=2)
+    pending = {missed.date(): now}
+    gas = _category(_reading(missed, 3, 0.3, unit="m3"))
+    power = _category(_reading(missed, 2, 0.2))
+    api.period_usage_and_costs.side_effect = [
+        PeriodUsageAndCosts(
+            "partial",
+            None if missing == "gas" else gas,
+            None if missing == "electricity" else power,
+            None,
+        ),
+        PeriodUsageAndCosts("complete", gas, power, None),
+    ]
+    await stats._async_recover_deferred_usage(pending, "test-site", now.date(), now)
+    assert pending == {missed.date(): now + timedelta(days=1)}
+    metadata, _ = await _history(hass, recorder)
+    assert len(metadata) == 2
+    retry = now + timedelta(days=1)
+    await stats._async_recover_deferred_usage(pending, "test-site", retry.date(), retry)
+    assert not pending
+    metadata, rows = await _history(hass, recorder)
+    for name, value in (
+        ("gas_usage", 3),
+        ("electricity_usage", 2),
+        ("gas_cost", 0.3),
+        ("electricity_cost", 0.2),
+    ):
+        key = next(key for key in metadata if name in key)
+        assert [row["sum"] for row in rows[key]] == pytest.approx([value])
+
+
+async def test_retry_unsaved_dates_after_storage_recovers(hass: HomeAssistant) -> None:
+    """Merge unread reservations and retry failed writes without further changes."""
+    entry = _entry(hass)
+    key = f"{DOMAIN}_usage_import_state"
+    now = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
+    pending[date(2026, 7, 18)] = now
+    await async_save_usage_days(hass, entry)
+    hass.data.pop(key)
+    with patch.object(Store, "async_load", side_effect=OSError):
+        retained = await async_deferred_usage_days(hass, entry, "test-site")
+        retained[date(2026, 7, 19)] = now
+        await async_save_usage_days(hass, entry)
+    with patch.object(Store, "async_save", side_effect=OSError):
+        merged = await async_deferred_usage_days(hass, entry, "test-site")
+        assert set(merged) == {date(2026, 7, 18), date(2026, 7, 19)}
+    await async_deferred_usage_days(hass, entry, "test-site")
+    hass.data.pop(key)
+    assert await async_deferred_usage_days(hass, entry, "test-site") == merged

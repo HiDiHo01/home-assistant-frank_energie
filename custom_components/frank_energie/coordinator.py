@@ -4946,6 +4946,26 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         if pending != before:
             await async_save_usage_days(self.hass, self.config_entry)
 
+    async def _async_record_usage_day(
+        self, site: str, day: date, usage: PeriodUsageAndCosts, now_utc: datetime
+    ) -> bool:
+        """Record valid hours and require each selected site's contracted stream."""
+        from .usage_statistics import async_record_period_usage
+
+        delivery = (self.settings_coordinator.data or {}).get(DATA_DELIVERY_SITE)
+        if not isinstance(delivery, DeliverySite) or delivery.reference != site:
+            return False
+        return await async_record_period_usage(
+            self.hass,
+            self.config_entry,
+            site,
+            usage,
+            now_utc,
+            owner=self,
+            day=day,
+            required=known_site_contracts(delivery),
+        )
+
     async def _async_recover_deferred_usage(
         self,
         pending: dict[date, datetime],
@@ -4964,8 +4984,6 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         )
         if due is None or not self._owns_usage_site(site):
             return
-        from .usage_statistics import async_record_period_usage
-
         _, missed = due
 
         try:
@@ -4996,9 +5014,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             return
         recorded = isinstance(
             usage, PeriodUsageAndCosts
-        ) and await async_record_period_usage(
-            self.hass, self.config_entry, site, usage, now_utc, owner=self
-        )
+        ) and await self._async_record_usage_day(site, missed, usage, now_utc)
         if not self._owns_usage_site(site):
             return
         if recorded:
@@ -5019,13 +5035,11 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
                 or not self._owns_usage_site(site)
             ):
                 return usage
-            self._last_daily_fetch = (site, start_date)
             if not isinstance(usage, PeriodUsageAndCosts):
                 return usage
             # Recorder installs optional database dependencies during setup.
             from .usage_statistics import (
                 async_deferred_usage_days,
-                async_record_period_usage,
                 async_save_usage_days,
             )
 
@@ -5035,12 +5049,13 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             if not self._owns_usage_site(site):
                 return usage
             before = pending.copy()
-            recorded = await async_record_period_usage(
-                self.hass, self.config_entry, site, usage, now_utc, owner=self
+            recorded = await self._async_record_usage_day(
+                site, start_date, usage, now_utc
             )
             if not self._owns_usage_site(site):
                 return usage
             if recorded:
+                self._last_daily_fetch = (site, start_date)
                 pending.pop(start_date, None)
             await self._async_recover_deferred_usage(pending, site, start_date, now_utc)
             if pending != before and self._owns_usage_site(site):

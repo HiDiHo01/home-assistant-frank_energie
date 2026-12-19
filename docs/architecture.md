@@ -170,7 +170,15 @@ store keeps only local dates, retry times and a site fingerprint for each
 entry. The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
 even after a restart. It checks the active coordinator and site again after
 the last Recorder read, before submitting the batch or changing a retry
-date. Removing the entry clears both stores and all in-memory state.
+date. Daily and recovery requests queue valid hours immediately. They mark a
+date complete only after Recorder accepts the batch with at least one valid
+hour for each known electricity or gas contract on that local date. An empty
+response or failed import leaves the day eligible for recovery.
+
+If storage is unavailable, the integration retains changes in memory. After
+a successful read it merges existing reservations before retrying the write.
+Failed writes are retried on the next queue access, even if the dates have
+not changed. Removing the entry clears both stores and all in-memory state.
 
 ## API Layer
 
