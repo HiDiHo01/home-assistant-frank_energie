@@ -170,9 +170,9 @@ async def async_remove_entry(
     await price_cache_store(hass, entry.entry_id).async_remove()
     await async_remove_usage_history(hass, entry.entry_id)
     remove_rate_limit_state(hass, entry.entry_id)
-    from .usage_statistics import remove_import_state
+    from .usage_statistics import async_remove_import_state
 
-    remove_import_state(hass, entry)
+    await async_remove_import_state(hass, entry)
 
 
 def _is_unused_service_device(
@@ -441,7 +441,7 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
             refreshes = [
                 price_coordinator.async_config_entry_first_refresh(),
                 statistics_coordinator.async_config_entry_first_refresh(),
-                invoice_coordinator.async_refresh(),
+                invoice_coordinator.async_refresh_initial_invoices(),
                 battery_coordinator.async_config_entry_first_refresh(),
                 charger_coordinator.async_config_entry_first_refresh(),
                 pv_coordinator.async_config_entry_first_refresh(),

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
@@ -25,6 +25,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.util.unit_conversion import EnergyConverter, VolumeConverter
 from python_frank_energie.models import EnergyCategory, PeriodUsageAndCosts, UsageItem
 from sqlalchemy.exc import SQLAlchemyError
@@ -48,17 +49,22 @@ _IMPORT_STATE_KEY: Final = f"{DOMAIN}_usage_import_state"
 
 @dataclass(slots=True)
 class _ImportState:
-    """Keep the import lock and throttled dates across config entry reloads."""
+    """Serialize Recorder imports and keep recovery dates private per entry."""
 
+    store: Store[dict[str, dict[str, str]]]
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    queue_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     deferred: dict[str, dict[date, datetime]] = field(default_factory=dict)
+    loaded: bool = False
 
 
 def _import_state(hass: HomeAssistant, entry: ConfigEntry) -> _ImportState:
     """Look up the shared Recorder state for one entry."""
     states: dict[str, _ImportState] = hass.data.setdefault(_IMPORT_STATE_KEY, {})
     if entry.entry_id not in states:
-        states[entry.entry_id] = _ImportState()
+        states[entry.entry_id] = _ImportState(
+            Store(hass, 1, f"{DOMAIN}_usage_recovery_{entry.entry_id}", private=True)
+        )
     return states[entry.entry_id]
 
 
@@ -67,16 +73,83 @@ def _import_lock(hass: HomeAssistant, entry: ConfigEntry) -> asyncio.Lock:
     return _import_state(hass, entry).lock
 
 
-def deferred_usage_days(
+def _restore_dates(records: object) -> dict[date, datetime]:
+    """Accept only dated retry markers with a timezone-aware deadline."""
+    result: dict[date, datetime] = {}
+    if not isinstance(records, dict):
+        return result
+    for raw_day, raw_deadline in records.items():
+        try:
+            day = date.fromisoformat(raw_day)
+            deadline = datetime.fromisoformat(raw_deadline)
+        except (TypeError, ValueError):
+            continue
+        if deadline.tzinfo is not None:
+            result[day] = deadline
+    return result
+
+
+def _merge_recovery_dates(state: _ImportState, saved: Mapping[str, object]) -> None:
+    """Merge a late store read with dates retained after a transient I/O failure."""
+    for key, records in saved.items():
+        if (
+            not isinstance(key, str)
+            or len(key) != 64
+            or not all(char in "0123456789abcdef" for char in key)
+        ):
+            continue
+        pending = state.deferred.setdefault(key, {})
+        for day, deadline in _restore_dates(records).items():
+            pending.setdefault(day, deadline)
+
+
+async def async_deferred_usage_days(
     hass: HomeAssistant, entry: ConfigEntry, site_reference: str
 ) -> dict[date, datetime]:
-    """Isolate throttled dates and their next eligible attempt by site."""
-    return _import_state(hass, entry).deferred.setdefault(site_reference, {})
+    """Restore only the selected site's dates without persisting site references."""
+    state = _import_state(hass, entry)
+    scope = sha256(site_reference.encode()).hexdigest()
+    async with state.queue_lock:
+        if not state.loaded:
+            try:
+                saved = await state.store.async_load()
+            except (HomeAssistantError, OSError) as err:
+                _LOGGER.warning(
+                    "Unable to load usage recovery dates (%s)", type(err).__name__
+                )
+                return state.deferred.setdefault(scope, {})
+            if isinstance(saved, dict):
+                _merge_recovery_dates(state, saved)
+            state.loaded = True
+        return state.deferred.setdefault(scope, {})
 
 
-def remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Forget the lock and deferred dates when an entry is permanently removed."""
-    hass.data.get(_IMPORT_STATE_KEY, {}).pop(entry.entry_id, None)
+async def async_save_usage_days(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Save only recovery days and deadlines, without readings or identifiers."""
+    state = _import_state(hass, entry)
+    async with state.queue_lock:
+        if not state.loaded:
+            # Do not overwrite an unreadable queue with only the in-memory dates.
+            return
+        payload = {
+            key: {day.isoformat(): retry.isoformat() for day, retry in days.items()}
+            for key, days in state.deferred.items()
+            if days
+        }
+        try:
+            await state.store.async_save(payload)
+        except (HomeAssistantError, OSError) as err:
+            _LOGGER.warning(
+                "Unable to save usage recovery dates (%s)", type(err).__name__
+            )
+
+
+async def async_remove_import_state(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the private retry dates and locks on permanent entry removal."""
+    state = _import_state(hass, entry)
+    async with state.queue_lock:
+        await state.store.async_remove()
+        hass.data[_IMPORT_STATE_KEY].pop(entry.entry_id, None)
 
 
 def _current_import_owner(

@@ -8,7 +8,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Final
 
 from aiohttp import ClientError
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
@@ -274,18 +274,6 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         self._started = False
         self._loaded = False
         self._export_seen = False
-        # The initial invoice and Insight requests run concurrently. Bind the
-        # first snapshot once both complete, before any subsequent corrections.
-        statistics = self._owner.statistics_coordinator
-        if (
-            entry.state is ConfigEntryState.SETUP_IN_PROGRESS
-            and statistics.insight_year is None
-            and len(statistics.insight_period) == 4
-            and statistics.data.get(DATA_INSIGHT_USAGE) is not None
-        ):
-            statistics.insight_year = InsightYear.capture(
-                entry, site, statistics.insight_period
-            )
 
     @callback
     def async_start(self) -> None:
@@ -501,9 +489,10 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
                         self._site,
                         request.period,
                     )
-        except RateLimitException:
+        except RateLimitException as err:
             # The shared client already guards the full server deadline.
             self._defer(request, self._next_fetch)
+            await statistics.async_note_usage_cooldown(self._site, err)
             return None
         except (
             FrankEnergieException,
