@@ -24,8 +24,11 @@ The existing MonthSummary and invoice sensors remain unchanged.
 ## Seasonal usage history
 
 `usage_history.py` discovers closed months from the selected site's invoice
-start dates. A fingerprint of unique invoice IDs and amounts invalidates a
-changed month. Bill amounts never supply physical usage. A monthly summary
+start dates across all contracts returned for that site. Both annual Insight
+reuse and background retrieval use the same index. A renewal leaves earlier
+months eligible, including the month of the change. Multiple bills for one
+month identify a single usage period. A fingerprint of unique invoice IDs
+and amounts invalidates a changed month. Bill amounts never supply physical usage. A monthly summary
 or a single complete meter day cannot establish full coverage.
 
 The optional history coordinator groups closed invoice months by calendar

@@ -174,19 +174,15 @@ def _read_month(raw: object, month: date, now: datetime) -> _Month | None:
     )
 
 
-def _invoice_months(
-    invoices: Invoices, site: DeliverySite, period: date
-) -> dict[date, str]:
-    """Discover closed candidate periods without treating a bill as proof of usage."""
+def _invoice_months(invoices: Invoices, period: date) -> dict[date, str]:
+    """Index closed bills across contracts for the already validated site."""
     by_month: dict[date, set[tuple[str, float]]] = {}
     for invoice in invoices.all_periods_invoices:
         start = invoice.StartDate
         if not isinstance(start, datetime) or start.tzinfo is None:
             continue
         month = start.astimezone(AMSTERDAM).date().replace(day=1)
-        if month >= period or (
-            site.deliveryStartDate and month < site.deliveryStartDate
-        ):
+        if month >= period:
             continue
         by_month.setdefault(month, set()).add((invoice.id, invoice.TotalAmount))
     return {
@@ -221,7 +217,7 @@ class InsightYear:
             return None
         fetched = datetime.now(UTC)
         period = fetched.astimezone(AMSTERDAM).date().replace(day=1)
-        return cls(site, year, fetched, _invoice_months(invoices, delivery, period))
+        return cls(site, year, fetched, _invoice_months(invoices, period))
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,7 +604,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
 
     def _invoice_index(self) -> tuple[date, dict[date, str], bool]:
         """Snapshot the current billing revisions, local month and source status."""
-        site = self._active_site()
+        self._active_site()
         source = self._owner.invoice_coordinator
         invoices = source.data.get(DATA_INVOICES)
         if not isinstance(invoices, Invoices):
@@ -616,7 +612,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
         period = datetime.now(AMSTERDAM).date().replace(day=1)
         return (
             period,
-            _invoice_months(invoices, site, period),
+            _invoice_months(invoices, period),
             not source.last_update_success,
         )
 
