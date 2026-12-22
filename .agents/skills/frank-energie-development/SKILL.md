@@ -86,6 +86,21 @@ Lessons verified while fixing [vehicle battery capacity issue #432](https://gith
 - **Distinguish CI infrastructure from application defects:** when a pinned Python patch cannot be installed on `ubuntu-latest`, inspect the official [actions/python-versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) for the runner OS. For #432, Python 3.14.2 had an Ubuntu 24.04 build but no Ubuntu 26.04 build. Keep both the minimum-patch and latest-patch jobs, and choose a runner with verified binaries rather than dropping coverage; reverify compatibility for future image changes.
 - **Use actual formatter and current-head evidence:** run the repository-pinned Ruff formatter in check/diff mode, apply its exact diff, and inspect all CI jobs again after the last commit. A previous head's green checks do not validate the new head. Report suite counts and infrastructure failures separately.
 
+## Test assertions
+
+Follow the [testing rules](../../../AGENTS.md#15-automated-testing) for
+`python:S9073`. Check each registry lookup separately before checking the
+Home Assistant state. For example, when a lookup returns a string or `None`:
+
+```python
+assert usage_id is not None
+assert costs_id is not None
+assert hass.states.is_state(usage_id, STATE_UNAVAILABLE)
+```
+
+Preserve truthiness checks if empty values must also fail. Run the affected
+tests and check each failure still identifies the expectation that failed.
+
 ## Home Assistant entity-platform test callbacks: verified CI lesson
 
 A failure in [vehicle deadline PR #449](https://github.com/HiDiHo01/home-assistant-frank_energie/pull/449) demonstrates that a plain `list.extend` is **not** a valid `AddEntitiesCallback` substitute. The real integration calls `async_add_entities(entities, update_before_add=True)`; forwarding that call directly to `list.extend` raises `TypeError: list.extend() takes no keyword arguments` in both Python 3.14 CI jobs.

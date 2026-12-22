@@ -523,6 +523,7 @@ Do not weaken assertions, skip meaningful tests, or mock the code under test so 
 * Verify cleanup and reload behavior.
 * Verify exact entity identifiers and important state semantics.
 * Avoid brittle assertions tied to incidental implementation details.
+* Give independent expectations separate assertions (SonarQube `python:S9073`). Check prerequisites before using their results. Preserve the original semantics, including zero, explicit absence, short-circuit evaluation and side effects. Keep alternatives together when either outcome is valid.
 * Add regression tests before or alongside bug fixes.
 * Keep test data deterministic.
 
