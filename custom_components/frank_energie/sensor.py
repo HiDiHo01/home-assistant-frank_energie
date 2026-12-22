@@ -132,6 +132,7 @@ from .coordinator import (
     FrankEnergieBatterySessionCoordinator,
     FrankEnergieCoordinator,
     FrankEnergieData,
+    FrankEnergieStatisticsCoordinator,
     SmartBatterySessions,
 )
 from .helpers import (
@@ -1676,6 +1677,18 @@ def _monetary_amount(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if isfinite(value) else None
+
+
+def _insight_electricity_usage(data: FrankEnergieData) -> float | None:
+    """Require interval or cost evidence for a zero electricity total."""
+    period = data.get(DATA_INSIGHT_USAGE)
+    if period is None or period.electricity is None:
+        return None
+    electricity = period.electricity
+    total = electricity.usage_total
+    if total == 0 and electricity.costs_total is None and not electricity.items:
+        return None
+    return total
 
 
 def _month_summary_cost(data: FrankEnergieData, field_name: str) -> float | None:
@@ -3594,11 +3607,7 @@ SENSOR_TYPES: tuple[FrankEnergieEntityDescription, ...] = (
         suggested_display_precision=2,
         authenticated=True,
         service_name=SERVICE_NAME_USAGE,
-        value_fn=lambda data: (
-            data[DATA_INSIGHT_USAGE].electricity.usage_total
-            if data[DATA_INSIGHT_USAGE] and data[DATA_INSIGHT_USAGE].electricity
-            else None
-        ),
+        value_fn=_insight_electricity_usage,
         attr_fn=lambda data: (
             {"electricity": data[DATA_INSIGHT_USAGE].electricity}
             if data[DATA_INSIGHT_USAGE] and data[DATA_INSIGHT_USAGE].electricity
@@ -4527,6 +4536,14 @@ class FrankEnergieSensor(
     def available(self) -> bool:
         """Apply the sensor's availability rule after coordinator success."""
         if not super().available:
+            return False
+        if (
+            self.entity_description.key == "usage_electricity_yesterday"
+            and isinstance(self.coordinator, FrankEnergieStatisticsCoordinator)
+            and self.coordinator.data is not None
+            and self.coordinator.data.get(DATA_INSIGHT_PERIOD)
+            != self.coordinator.insight_period
+        ):
             return False
         if self.entity_description.available_fn is not None:
             data = self.coordinator.data

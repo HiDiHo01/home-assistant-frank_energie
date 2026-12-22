@@ -4931,6 +4931,8 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             self.config_entry,
             options={**self.config_entry.options, CONF_INSIGHT_PERIOD: selected},
         )
+        # Notify entities before a delayed refresh can expose the old total.
+        self.async_update_listeners()
         await self.async_request_refresh()
 
     async def _async_fetch_optional_insight_usage(
