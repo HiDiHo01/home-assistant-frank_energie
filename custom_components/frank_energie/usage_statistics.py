@@ -258,9 +258,7 @@ def _collect_usage_measurements(
     """Collect complete hourly usage and costs for the requested local day."""
     amounts: dict[str, dict[datetime, float]] = defaultdict(dict)
     costs: dict[datetime, float] = {}
-    for hour, unit, amount, cost in _completed_usage_hours(
-        category, now_utc, gas=gas
-    ):
+    for hour, unit, amount, cost in _completed_usage_hours(category, now_utc, gas=gas):
         if (
             day is not None
             and hour.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date() != day
