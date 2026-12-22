@@ -18,6 +18,7 @@ from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY, ConfigEntry
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.icon import async_get_icons
 from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
 from python_frank_energie.exceptions import RateLimitException, RequestException
 from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -1551,3 +1552,39 @@ async def test_retry_unsaved_dates_after_storage_recovers(hass: HomeAssistant) -
     await async_deferred_usage_days(hass, entry, "test-site")
     hass.data.pop(key)
     assert await async_deferred_usage_days(hass, entry, "test-site") == merged
+
+
+@pytest.mark.parametrize("delayed_load", [False, True])
+async def test_retry_unconfirmed_recovery_write(
+    hass: HomeAssistant, delayed_load: bool
+) -> None:
+    """Retry a write error swallowed by Core on either queue flush path."""
+    entry = _entry(hass)
+    key = f"{DOMAIN}_usage_import_state"
+    first = date(2026, 7, 18)
+    second = date(2026, 7, 19)
+    deadline = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
+    pending[first] = deadline
+    await async_save_usage_days(hass, entry)
+    if delayed_load:
+        hass.data.pop(key)
+        with patch.object(Store, "async_load", side_effect=OSError):
+            pending = await async_deferred_usage_days(hass, entry, "test-site")
+            pending[second] = deadline
+            await async_save_usage_days(hass, entry)
+    else:
+        pending[second] = deadline
+
+    state = hass.data[key][entry.entry_id]
+    with patch.object(Store, "_async_write_data", side_effect=WriteError("disk full")):
+        if delayed_load:
+            await async_deferred_usage_days(hass, entry, "test-site")
+        else:
+            await async_save_usage_days(hass, entry)
+    assert state.dirty
+    expected = {first: deadline, second: deadline}
+    assert await async_deferred_usage_days(hass, entry, "test-site") == expected
+    assert not state.dirty
+    hass.data.pop(key)
+    assert await async_deferred_usage_days(hass, entry, "test-site") == expected
