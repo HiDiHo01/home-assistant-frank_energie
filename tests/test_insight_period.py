@@ -663,7 +663,8 @@ async def test_insight_electricity_availability(
     costs_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.unique_id}.costs_electricity_yesterday"
     )
-    assert usage_id and costs_id
+    assert usage_id is not None
+    assert costs_id is not None
     assert hass.states.is_state(usage_id, STATE_UNAVAILABLE)
     assert hass.states.is_state(costs_id, STATE_UNAVAILABLE)
 
@@ -755,7 +756,8 @@ async def test_insight_electricity_at_amsterdam_midnight(
     usage_id = er.async_get(hass).async_get_entity_id(
         "sensor", DOMAIN, f"{entry.unique_id}.usage_electricity_yesterday"
     )
-    assert usage_id and hass.states.is_state(usage_id, "2.5")
+    assert usage_id is not None
+    assert hass.states.is_state(usage_id, "2.5")
     assert hass.states.get(usage_id).attributes["selected_period"] == previous
     calls = api.period_usage_and_costs.await_count
 
