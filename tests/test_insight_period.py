@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from freezegun import freeze_time
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
+from python_frank_energie.models import PeriodUsageAndCosts
 
 from custom_components.frank_energie.const import (
     CONF_INSIGHT_PERIOD,
@@ -27,17 +30,23 @@ from custom_components.frank_energie.insight_period import (
     validate_insight_period,
 )
 from custom_components.frank_energie.sensor import (
+    _INSIGHT_DEFAULT_OBJECT_IDS,
     SENSOR_TYPES,
     FrankEnergieSensor,
-    _INSIGHT_DEFAULT_OBJECT_IDS,
     _async_migrate_insight_entity_ids,
     _async_remove_deprecated_insight_month_cost_sensor,
     _sensor_unique_id,
 )
 from custom_components.frank_energie.text import (
     FrankEnergieInsightPeriod,
+)
+from custom_components.frank_energie.text import (
     async_setup_entry as async_setup_insight_text_entry,
 )
+
+from .test_contract_support import _api_for_contracts
+from .test_usage_statistics import _entry as _authenticated_entry
+from .test_usage_statistics import _setup
 
 
 @pytest.mark.parametrize(
@@ -618,3 +627,100 @@ async def test_text_platform_setup_preserves_async_contract(
         assert isinstance(created[0], FrankEnergieInsightPeriod)
     else:
         add_entities.assert_not_called()
+
+
+def _insight_response(
+    electricity: dict[str, object] | None,
+) -> PeriodUsageAndCosts | None:
+    """Parse synthetic Insight data through the installed SDK."""
+    return PeriodUsageAndCosts.from_dict(
+        {
+            "data": {
+                "periodUsageAndCosts": {
+                    "_id": "test-period",
+                    "electricity": electricity,
+                }
+            }
+        }
+    )
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_insight_electricity_availability(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Hide unconfirmed zeros and stale periods, then recover on normal refresh."""
+    freezer.move_to("2026-07-20T12:00:00+00:00")
+    entry = _authenticated_entry(hass)
+    api = _api_for_contracts(("ELECTRICITY",), 15)
+    empty = {"unit": "kWh", "usageTotal": 0, "costsTotal": None, "items": []}
+    api.period_usage_and_costs.return_value = _insight_response(empty)
+    await _setup(hass, entry, api)
+    registry = er.async_get(hass)
+    usage_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.unique_id}.usage_electricity_yesterday"
+    )
+    costs_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.unique_id}.costs_electricity_yesterday"
+    )
+    assert usage_id and costs_id
+    assert hass.states.is_state(usage_id, STATE_UNAVAILABLE)
+    assert hass.states.is_state(costs_id, STATE_UNAVAILABLE)
+
+    coordinator = entry.runtime_data.statistics_coordinator
+    api.period_usage_and_costs.return_value = _insight_response(
+        {**empty, "usageTotal": 2.5}
+    )
+    await coordinator.async_refresh()
+    assert hass.states.is_state(usage_id, "2.5")
+    assert hass.states.is_state(costs_id, STATE_UNAVAILABLE)
+
+    # The previous total must disappear even if the refresh is deferred.
+    with patch.object(coordinator, "async_request_refresh", new_callable=AsyncMock):
+        await coordinator.async_set_insight_period("2026-06")
+        assert hass.states.is_state(usage_id, STATE_UNAVAILABLE)
+
+    api.period_usage_and_costs.return_value = _insight_response(
+        {**empty, "costsTotal": 0}
+    )
+    await coordinator.async_refresh()
+    assert hass.states.is_state(usage_id, "0.0")
+    assert hass.states.is_state(costs_id, "0.0")
+    assert hass.states.get(usage_id).attributes["selected_period"] == "2026-06"
+
+
+@pytest.mark.parametrize(
+    ("electricity", "expected"),
+    [
+        (None, None),
+        ({"unit": "kWh", "costsTotal": 1}, None),
+        ({"unit": "kWh", "usageTotal": None}, None),
+        ({"unit": "kWh", "usageTotal": 0, "items": []}, None),
+        (
+            {
+                "unit": "kWh",
+                "usageTotal": 0,
+                "items": [
+                    {
+                        "date": "2026-07-19",
+                        "from": "2026-07-19T00:00:00+02:00",
+                        "till": "2026-07-19T01:00:00+02:00",
+                        "usage": 0,
+                        "costs": 0,
+                        "unit": "kWh",
+                    }
+                ],
+            },
+            0.0,
+        ),
+    ],
+)
+def test_insight_electricity_total(
+    electricity: dict[str, object] | None, expected: float | None
+) -> None:
+    """Keep measured zero consumption independent of the cost total."""
+    description = next(
+        item for item in SENSOR_TYPES if item.key == "usage_electricity_yesterday"
+    )
+    data = {DATA_INSIGHT_USAGE: _insight_response(electricity)}
+    assert description.value_fn(data) == expected

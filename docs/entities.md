@@ -161,6 +161,12 @@ reporting-period suffix. Update any affected entity ID references and use
 Each available category exposes `usage_total`, `costs_total`,
 `unit` and the complete provider `items` list for that period.
 
+Electricity consumption is unavailable while the selected period is pending
+or the consumption total is missing. A zero total with no intervals and no
+cost total is treated as pending. A reading or a cost total (including zero)
+confirms zero consumption. Nonzero consumption is shown even if costs are
+still pending.
+
 **Pricing basis:** the monetary amounts shown in Insight use **Marktprijs+**:
 market price **plus the sourcing fee and VAT**. They do not represent the
 market price alone, regardless of whether a day, month, or year is selected.
