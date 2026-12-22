@@ -1000,6 +1000,141 @@
       "trees_count": {
         "name": "Trees count"
       },
+      "usage_profile_electricity_weight": {
+        "name": "Electricity consumption share this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "reference_years": { "name": "Reference years" },
+          "first_year": { "name": "First reference year" },
+          "year_count": { "name": "Number of reference years" },
+          "excluded_years": { "name": "Excluded years" },
+          "monthly_weights": { "name": "Monthly shares (%)" }
+        }
+      },
+      "usage_profile_electricity_annual": {
+        "name": "Estimated annual electricity consumption",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_electricity_current_month": {
+        "name": "Estimated electricity consumption this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_electricity_remaining": {
+        "name": "Estimated remaining electricity consumption this year",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_gas_weight": {
+        "name": "Gas consumption share this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "reference_years": { "name": "Reference years" },
+          "first_year": { "name": "First reference year" },
+          "year_count": { "name": "Number of reference years" },
+          "excluded_years": { "name": "Excluded years" },
+          "monthly_weights": { "name": "Monthly shares (%)" }
+        }
+      },
+      "usage_profile_gas_annual": {
+        "name": "Estimated annual gas consumption",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_gas_current_month": {
+        "name": "Estimated gas consumption this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_gas_remaining": {
+        "name": "Estimated remaining gas consumption this year",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_feed_in_weight": {
+        "name": "Electricity feed-in share this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "reference_years": { "name": "Reference years" },
+          "first_year": { "name": "First reference year" },
+          "year_count": { "name": "Number of reference years" },
+          "excluded_years": { "name": "Excluded years" },
+          "monthly_weights": { "name": "Monthly shares (%)" }
+        }
+      },
+      "usage_profile_feed_in_annual": {
+        "name": "Estimated annual electricity feed-in",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_feed_in_current_month": {
+        "name": "Estimated electricity feed-in this month",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
+      "usage_profile_feed_in_remaining": {
+        "name": "Estimated remaining electricity feed-in this year",
+        "state_attributes": {
+          "last_verified": { "name": "Last verified month retrieval" },
+          "stale": { "name": "Stale data" },
+          "through": { "name": "Actuals through" },
+          "ytd_complete": { "name": "All closed months this year measured" },
+          "actual": { "name": "Year to date" },
+          "covered_weight": { "name": "Covered share (%)" }
+        }
+      },
       "usage_electricity_yesterday": {
         "name": "Electricity consumption"
       },

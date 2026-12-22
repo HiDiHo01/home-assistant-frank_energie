@@ -21,6 +21,56 @@ rather than displayed as verified values. This deliberately leaves valid zeros
 unavailable and requires an SDK fix before this feature is merge-ready.
 The existing MonthSummary and invoice sensors remain unchanged.
 
+## Seasonal usage history
+
+`usage_history.py` discovers closed months from the selected site's invoice
+start dates across all contracts returned for that site. Both annual Insight
+reuse and background retrieval use the same index. A renewal leaves earlier
+months eligible, including the month of the change. Multiple bills for one
+month identify a single usage period. A fingerprint of unique invoice IDs
+and amounts invalidates a changed month. Bill amounts never supply physical usage. A monthly summary
+or a single complete meter day cannot establish full coverage.
+
+The optional history coordinator groups closed invoice months by calendar
+year. It can reuse a fresh annual Insight result for the same entry, site,
+year and invoice revisions. Concurrent consumers share one SDK request
+and the invoice revisions captured before it started. If a bill changes
+while the request is in flight, only the unaffected months can be saved,
+including when a second consumer joined after the correction.
+The worker uses the typed data behind the `electricity.items`, `gas.items`
+and `feed_in.items` attributes without reading sensor states, changing the
+Insight period or writing intervals to Recorder.
+
+An executor groups readings by their local start month in Europe/Amsterdam.
+A row can cover a month only when explicit boundaries span exactly one
+local calendar month. Otherwise the worker checks continuous days, hours
+or quarters on the UTC timeline. This accounts for both clock changes.
+Identical readings count once. Gaps, conflicts, ambiguous local times,
+invalid amounts and incompatible units prevent verification of the
+affected month. Missing months can be fetched individually using `YYYY-MM`.
+
+The worker compares a supplied usage total with the sum for the same
+complete request period, using relative and absolute tolerances of
+`1e-9`. A conflicting annual total invalidates that stream for the
+year. An incomplete year can still supply individually verified closed
+months. Annual totals are never divided among months. Monetary amounts
+have no effect on physical usage.
+
+The private, versioned Home Assistant store holds monthly volumes and units,
+check times, fingerprints and a flag for observed export scoped to the entry
+and site. Each fetch retains volumes only for enabled streams.
+Reloads reuse the same storage instance to serialize writes for that
+entry. Removing the entry releases the instance after pending writes.
+A positive daily export can set the flag before a profile is enabled.
+No daily record or raw site identifier is saved. Removing the
+entry deletes the store. See the [rollback instructions](troubleshooting.md#rolling-back-seasonal-usage-history)
+before installing an older version. Only the current runtime may save new results.
+`consumption_profile.py` computes the shares and projections when the
+calendar or relevant history changes. The sensor platform reads these
+snapshots without changing the selected reporting period. A fresh invoice
+snapshot after each fetch prevents a superseded revision from contributing
+to a newly published forecast.
+
 ## High-Level Architecture
 
 ```text
@@ -65,7 +115,11 @@ The integration does not support YAML configuration.
 ### Setup lifecycle
 
 Config-entry setup refreshes settings first, then fetches prices, statistics,
-battery, charger, PV, vehicle and (when enabled) Smart HVAC data concurrently.
+invoices, battery, charger, PV, vehicle and (when enabled) Smart HVAC data
+concurrently. Only a selected annual Insight request waits for the initial
+invoice refresh. Usage history can reuse that response if its original
+invoice revisions still match. A failed invoice refresh leaves annual
+Insight available for display without allowing reuse for usage history.
 If initial setup fails or is cancelled, all outstanding refresh tasks are
 cancelled and awaited before propagating the original error. A failure while
 forwarding platforms triggers rollback of already forwarded platforms.
@@ -110,10 +164,23 @@ availability for their values.
 `rate_limit.py` guards public API method calls using the library's typed
 `RateLimitException`. Cooldowns belong to a config entry and resource; token
 renewal and silent-login cooldowns also gate that entry's subsequent authenticated coordinator polls.
-Only this small, in-memory state is retained outside `entry.runtime_data`,
-because Home Assistant deletes runtime data during unload. This preserves
-server deadlines across reloads and setup retries without retaining obsolete
-coordinators. Removing a config entry removes its cooldown state.
+Home Assistant deletes runtime data during unload. Cooldowns and the Recorder
+import lock stay in memory outside `entry.runtime_data`. A separate private
+store keeps only local dates, retry times and a site fingerprint for each
+entry. The statistics coordinator can [recover a throttled day](update_frequency.md#seasonal-usage-history)
+even after a restart. It checks the active coordinator and site again after
+the last Recorder read, before submitting the batch or changing a retry
+date. Daily and recovery requests queue valid hours immediately. They mark a
+date complete only after Recorder accepts the batch with at least one valid
+hour for each known electricity or gas contract on that local date. An empty
+response or failed import leaves the day eligible for recovery.
+
+If storage is unavailable, the integration retains changes in memory. After
+a successful read it merges existing reservations before retrying the write.
+After an atomic write, a separate reader checks the saved dates and deadlines.
+If verification fails, the next queue access retries the write even when the
+dates are unchanged. Removing the entry clears both stores and all in-memory
+state.
 
 ## API Layer
 

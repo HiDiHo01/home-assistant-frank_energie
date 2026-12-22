@@ -29,6 +29,52 @@ provider quota or immediately retry a failed request. A zero delay permits the
 next explicit attempt and does not accelerate automatic polling. Cooldowns are
 in memory and survive entry reloads within the running Home Assistant process.
 
+## Seasonal usage history
+
+Setup checks the local cache for previous electricity export. Background
+history retrieval starts when a profile entity is enabled. All enabled
+profiles share at most one history request per refresh at the statistics
+interval (hourly by default, with a 15-minute minimum). The previous
+calendar year comes first, followed by this year's closed months and
+older years. The usual maintenance window and SDK cooldowns apply.
+
+For a complete year the worker requests `YYYY` once across electricity,
+gas and feed-in. A matching, fresh annual Insight result or a fully
+verified cache needs no extra history request. The worker leaves the
+selected Insight period unchanged. If only one month is due, it can
+request that month directly. For example, a missing July in both gas and
+electricity needs only one shared `YYYY-07` request after the annual query.
+
+Verified months survive a restart and are due for rechecking after
+30 days. A gap in annual data is eligible for a targeted request from
+the next refresh. If a monthly request still lacks a stream, the worker
+waits one day before retrying. A transient failure of the annual request
+defers that batch for one day without triggering separate monthly calls.
+A server rate limit follows its own deadline.
+
+Disabled streams never trigger retries. Enabling another stream later
+can retrieve a full year for it in one request, even when other streams
+are already cached. When a retry omits a stream on
+an unchanged invoice, previous verified readings retain their original
+timestamps and recheck dates. Corrections invalidate the affected month.
+The worker rechecks revisions before saving. Open months remain excluded.
+
+Daily, monthly and yearly usage requests share the provider's cooldown. The
+integration also honors a typed rate limit wrapped by the SDK in a usage
+error. A token renewal limit still applies to all authenticated calls for
+that entry.
+
+With Recorder enabled, a provider delay on a seasonal history request
+or a recovery request reserves the affected Amsterdam dates, even if
+no poll runs on those days. Each delay can reserve up to 366 days ahead.
+This storage limit never shortens the provider's cooldown. A rate limit
+on ordinary daily polling alone does not start historical recovery.
+
+Once polling resumes, the integration requests yesterday first. Each
+successful daily fetch can then recover one older date for Recorder without
+replacing the current Insight values. Recovery dates survive entry reloads
+and Home Assistant restarts. Removing the entry deletes them.
+
 ## Previous-day price history
 
 On upgrade, legacy price caches without explicit site and connection identity

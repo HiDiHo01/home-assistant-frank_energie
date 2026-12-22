@@ -306,6 +306,22 @@ Refer to [Entities](entities.md) to identify the corresponding entity IDs in you
 - Smart Charging and Smart Battery examples require supported Frank Energie account features.
 - The integration dynamically creates entities based on available account data and connected devices.
 
+## Seasonal usage example
+
+Suppose January accounts for 120 of 1,200 kWh in one year and 480 of
+2,400 kWh in the next. The January weight is the mean of 10% and 20%,
+or **15%**. Each complete year counts once.
+
+If January through March account for 30% of annual usage and this year's
+readings total 900 kWh through March, the annual estimate is 900 / 0.30 =
+**3,000 kWh**. An 8% April share gives **240 kWh** for April. The remaining
+**2,100 kWh** covers April through December, even halfway through April.
+
+If February is missing, the calculation stops at January 31. March stays
+out until the gap closes. A change of heating system, household size or
+weather can make earlier patterns less representative. A winter tariff
+change alone has no effect on a percentage of physical volume.
+
 ## Insight: selecting a day, month, or year
 
 Authenticated users can choose the reporting period for the **Frank Energie - Inzicht**

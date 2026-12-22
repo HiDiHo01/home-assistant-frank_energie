@@ -6,6 +6,42 @@
       }
     },
     "sensor": {
+      "usage_profile_electricity_weight": {
+        "default": "mdi:chart-pie"
+      },
+      "usage_profile_electricity_annual": {
+        "default": "mdi:chart-line"
+      },
+      "usage_profile_electricity_current_month": {
+        "default": "mdi:calendar-month"
+      },
+      "usage_profile_electricity_remaining": {
+        "default": "mdi:calendar-clock"
+      },
+      "usage_profile_gas_weight": {
+        "default": "mdi:chart-pie"
+      },
+      "usage_profile_gas_annual": {
+        "default": "mdi:chart-line"
+      },
+      "usage_profile_gas_current_month": {
+        "default": "mdi:calendar-month"
+      },
+      "usage_profile_gas_remaining": {
+        "default": "mdi:calendar-clock"
+      },
+      "usage_profile_feed_in_weight": {
+        "default": "mdi:chart-pie"
+      },
+      "usage_profile_feed_in_annual": {
+        "default": "mdi:chart-line"
+      },
+      "usage_profile_feed_in_current_month": {
+        "default": "mdi:calendar-month"
+      },
+      "usage_profile_feed_in_remaining": {
+        "default": "mdi:calendar-clock"
+      },
       "smart_hvac_connection_requests": {
         "default": "mdi:link-variant"
       },
