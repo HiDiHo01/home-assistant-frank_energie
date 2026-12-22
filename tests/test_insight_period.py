@@ -11,7 +11,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from python_frank_energie.models import PeriodUsageAndCosts
 
 from custom_components.frank_energie.const import (
@@ -724,3 +724,56 @@ def test_insight_electricity_total(
     )
     data = {DATA_INSIGHT_USAGE: _insight_response(electricity)}
     assert description.value_fn(data) == expected
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    "midnight",
+    [datetime(2026, 1, 20, 23, tzinfo=UTC), datetime(2026, 7, 20, 22, tzinfo=UTC)],
+    ids=["CET", "CEST"],
+)
+@pytest.mark.parametrize("fixed", [False, True], ids=["yesterday", "fixed"])
+async def test_insight_electricity_at_amsterdam_midnight(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    midnight: datetime,
+    fixed: bool,
+) -> None:
+    """Expire only rolling consumption at local midnight without a usage fetch."""
+    freezer.move_to(midnight - timedelta(minutes=1))
+    entry = _authenticated_entry(hass)
+    previous = (midnight.date() - timedelta(days=1)).isoformat()
+    if fixed:
+        hass.config_entries.async_update_entry(
+            entry, options={CONF_INSIGHT_PERIOD: previous}
+        )
+    api = _api_for_contracts(("ELECTRICITY",), 15)
+    api.period_usage_and_costs.return_value = _insight_response(
+        {"unit": "kWh", "usageTotal": 2.5}
+    )
+    await _setup(hass, entry, api)
+    usage_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.unique_id}.usage_electricity_yesterday"
+    )
+    assert usage_id and hass.states.is_state(usage_id, "2.5")
+    assert hass.states.get(usage_id).attributes["selected_period"] == previous
+    calls = api.period_usage_and_costs.await_count
+
+    freezer.move_to(midnight)
+    async_fire_time_changed(hass, midnight)
+    await hass.async_block_till_done()
+    assert api.period_usage_and_costs.await_count == calls
+    assert hass.states.is_state(usage_id, "2.5" if fixed else STATE_UNAVAILABLE)
+    if fixed:
+        assert hass.states.get(usage_id).attributes["selected_period"] == previous
+        return
+
+    api.period_usage_and_costs.return_value = _insight_response(
+        {"unit": "kWh", "usageTotal": 1.25}
+    )
+    await entry.runtime_data.statistics_coordinator.async_refresh()
+    assert hass.states.is_state(usage_id, "1.25")
+    assert (
+        hass.states.get(usage_id).attributes["selected_period"]
+        == midnight.date().isoformat()
+    )

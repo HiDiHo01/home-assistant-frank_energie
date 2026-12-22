@@ -30,6 +30,7 @@ from .const import (
     CONFIG_ENTRY_VERSION,
     CONF_COORDINATOR,
     CONF_RESOLUTION,
+    DATA_INSIGHT_PERIOD,
     DEFAULT_RESOLUTION,
     DOMAIN,
     SERVICE_NAME_BATTERY_SESSIONS,
@@ -308,7 +309,7 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
         self,
         price_coordinator: FrankEnergiePriceCoordinator,
     ) -> None:
-        """Schedule coordinator updates on aligned boundaries and handle midnight local rollover."""
+        """Align price updates and expire rolling Insight consumption at midnight."""
 
         async def _async_aligned_refresh(
             _: datetime,
@@ -320,6 +321,11 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
                     "Midnight local time: promoting tomorrow's prices to today"
                 )
                 price_coordinator.promote_tomorrow_prices()
+                # Yesterday changes without a selector write or a new API request.
+                statistics = self.entry.runtime_data.statistics_coordinator
+                cached_period = statistics.data.get(DATA_INSIGHT_PERIOD)
+                if cached_period and cached_period != statistics.insight_period:
+                    statistics.async_update_listeners()
 
             # Every aligned tick across the price release window explicitly
             # triggers a refresh, not just the exact 13:00 one. A single
