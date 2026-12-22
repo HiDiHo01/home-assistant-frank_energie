@@ -65,7 +65,13 @@ def _import_state(hass: HomeAssistant, entry: ConfigEntry) -> _ImportState:
     states: dict[str, _ImportState] = hass.data.setdefault(_IMPORT_STATE_KEY, {})
     if entry.entry_id not in states:
         states[entry.entry_id] = _ImportState(
-            Store(hass, 1, f"{DOMAIN}_usage_recovery_{entry.entry_id}", private=True)
+            Store(
+                hass,
+                1,
+                f"{DOMAIN}_usage_recovery_{entry.entry_id}",
+                private=True,
+                atomic_writes=True,
+            )
         )
     return states[entry.entry_id]
 
@@ -138,7 +144,7 @@ async def async_save_usage_days(hass: HomeAssistant, entry: ConfigEntry) -> None
 
 
 async def _async_flush_usage_days(state: _ImportState) -> None:
-    """Write the merged queue under queue_lock and retry failures on next access."""
+    """Verify the merged queue under queue_lock before clearing the retry flag."""
     payload = {
         key: {day.isoformat(): retry.isoformat() for day, retry in days.items()}
         for key, days in state.deferred.items()
@@ -146,6 +152,13 @@ async def _async_flush_usage_days(state: _ImportState) -> None:
     }
     try:
         await state.store.async_save(payload)
+        # Core can log write failures or defer writes until shutdown. A fresh
+        # reader cannot return the writer's pending in-memory data.
+        reader: Store[dict[str, dict[str, str]]] = Store(
+            state.store.hass, state.store.version, state.store.key, private=True
+        )
+        if await reader.async_load() != payload:
+            return
     except (HomeAssistantError, OSError) as err:
         _LOGGER.warning("Unable to save usage recovery dates (%s)", type(err).__name__)
     else:

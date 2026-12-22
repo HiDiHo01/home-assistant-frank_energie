@@ -177,8 +177,10 @@ response or failed import leaves the day eligible for recovery.
 
 If storage is unavailable, the integration retains changes in memory. After
 a successful read it merges existing reservations before retrying the write.
-Failed writes are retried on the next queue access, even if the dates have
-not changed. Removing the entry clears both stores and all in-memory state.
+After an atomic write, a separate reader checks the saved dates and deadlines.
+If verification fails, the next queue access retries the write even when the
+dates are unchanged. Removing the entry clears both stores and all in-memory
+state.
 
 ## API Layer
 
