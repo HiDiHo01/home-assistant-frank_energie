@@ -59,6 +59,13 @@ Apply the [external CI download transport policy](../../../AGENTS.md#external-ci
 
 ## Retrieving SonarQube Cloud findings
 
+Compare the current GitHub PR head SHA with the revision analyzed for that
+PR (SonarQube Cloud `/api/project_pull_requests/list`, matching PR key and
+`commit.sha`). If the revision differs or is missing, inspect the current
+code using the rule and surrounding expression, since line numbers can move.
+Report the latest scan as unverified for the current head until the revisions
+match. Avoid redundant edits just to retrigger analysis.
+
 When a PR's SonarQube Cloud check reports open findings but does not expose
 their messages as GitHub annotations, use the manual
 [`Export SonarQube Issues`](../../../.github/workflows/sonar-issues-export.yml)
@@ -71,8 +78,9 @@ queries `/api/issues/search` using `componentKeys`, `pullRequest`,
 `issueStatuses=OPEN,CONFIRMED`, and `sinceLeakPeriod=true`. Check
 `projectKey`, `pullRequest`, filters, `total`, and each issue's
 `key`, `rule`, `component`, `line`, and `message` before fixing code.
-For example, PR #481's `python:S9073` identified a composite assertion
-in `tests/test_smart_hvac.py`; splitting it preserved test semantics.
+For `python:S9073`, check that each independent expectation has its own
+assertion and prerequisites still run first. See the [registry lookup
+example](../frank-energie-development/SKILL.md#test-assertions).
 Verify the **new-head** Sonar check reports zero new findings and its Quality
 Gate passes. A passing Quality Gate alone does not prove that the issue
 count is zero. On the project's main branch, leaving the PR field empty
