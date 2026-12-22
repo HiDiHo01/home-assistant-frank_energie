@@ -252,6 +252,25 @@ def _metadata(statistic: str, name: str, unit: str) -> StatisticMetaData:
     }
 
 
+def _collect_usage_measurements(
+    category: EnergyCategory, now_utc: datetime, day: date | None, *, gas: bool
+) -> tuple[dict[str, dict[datetime, float]], dict[datetime, float]]:
+    """Collect complete hourly usage and costs for the requested local day."""
+    amounts: dict[str, dict[datetime, float]] = defaultdict(dict)
+    costs: dict[datetime, float] = {}
+    for hour, unit, amount, cost in _completed_usage_hours(
+        category, now_utc, gas=gas
+    ):
+        if (
+            day is not None
+            and hour.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date() != day
+        ):
+            continue
+        amounts[unit][hour] = amount
+        costs[hour] = cost
+    return amounts, costs
+
+
 def _usage_series(
     entry: ConfigEntry,
     site_reference: str,
@@ -274,18 +293,9 @@ def _usage_series(
     for kind, category, usage_name, cost_name in categories:
         if category is None:
             continue
-        amounts: dict[str, dict[datetime, float]] = defaultdict(dict)
-        costs: dict[datetime, float] = {}
-        for hour, unit, amount, cost in _completed_usage_hours(
-            category, now_utc, gas=kind == "gas"
-        ):
-            if (
-                day is not None
-                and hour.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).date() != day
-            ):
-                continue
-            amounts[unit][hour] = amount
-            costs[hour] = cost
+        amounts, costs = _collect_usage_measurements(
+            category, now_utc, day, gas=kind == "gas"
+        )
         for unit, measurements in amounts.items():
             unit_key = "kwh" if unit == _ENERGY_UNIT else "m3"
             yield (
