@@ -288,6 +288,12 @@
           "unknown": "Unknown"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Request change before"
+          },
+          "locked_for_updates_till": {
+            "name": "Changes locked until"
+          },
           "change_request_effective_date": {
             "name": "Change request effective date"
           },
@@ -324,6 +330,15 @@
           "unknown": "Unknown"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Request change before"
+          },
+          "locked_for_updates_till": {
+            "name": "Changes locked until"
+          },
+          "expected_cycles_per_day": {
+            "name": "Estimated cycles per day"
+          },
           "change_request_effective_date": {
             "name": "Change request effective date"
           },
@@ -425,20 +440,204 @@
       "battery_period_length": {
         "name": "Period length"
       },
-      "month_insights_electricity_expected_costs": {"name":"Expected electricity costs (MonthInsights)"},
-      "month_insights_electricity_actual_usage": {"name":"Actual electricity usage (MonthInsights)"},
-      "month_insights_electricity_actual_average_unit_price": {"name":"Actual average electricity unit price (MonthInsights)"},
-      "month_insights_electricity_actual_costs": {"name":"Actual electricity costs (MonthInsights)"},
-      "month_insights_electricity_expected_usage": {"name":"Expected electricity usage (MonthInsights)"},
-      "month_insights_electricity_expected_average_unit_price": {"name":"Expected average electricity unit price (MonthInsights)"},
-      "month_insights_electricity_expected_costs_comparison": {"name":"Expected electricity costs comparison (MonthInsights)"},
-      "month_insights_gas_expected_costs": {"name":"Expected gas costs (MonthInsights)"},
-      "month_insights_gas_actual_usage": {"name":"Actual gas usage (MonthInsights)"},
-      "month_insights_gas_actual_average_unit_price": {"name":"Actual average gas unit price (MonthInsights)"},
-      "month_insights_gas_actual_costs": {"name":"Actual gas costs (MonthInsights)"},
-      "month_insights_gas_expected_usage": {"name":"Expected gas usage (MonthInsights)"},
-      "month_insights_gas_expected_average_unit_price": {"name":"Expected average gas unit price (MonthInsights)"},
-      "month_insights_gas_expected_costs_comparison": {"name":"Expected gas costs comparison (MonthInsights)"},
+      "month_insights_electricity_expected_costs": {
+        "name": "Expected electricity costs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_actual_usage": {
+        "name": "Actual electricity usage (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_actual_average_unit_price": {
+        "name": "Actual average electricity unit price (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_actual_costs": {
+        "name": "Actual electricity costs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_expected_usage": {
+        "name": "Expected electricity usage (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_expected_average_unit_price": {
+        "name": "Expected average electricity unit price (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_electricity_expected_costs_comparison": {
+        "name": "Expected electricity costs comparison (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_expected_costs": {
+        "name": "Expected gas costs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_actual_usage": {
+        "name": "Actual gas usage (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_actual_average_unit_price": {
+        "name": "Actual average gas unit price (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_actual_costs": {
+        "name": "Actual gas costs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_expected_usage": {
+        "name": "Expected gas usage (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_expected_average_unit_price": {
+        "name": "Expected average gas unit price (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_gas_expected_costs_comparison": {
+        "name": "Expected gas costs comparison (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_fixed_expected_costs": {
+        "name": "Expected fixed costs this month",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs": {
+        "name": "Expected feed-in amount this month",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_actual_usage": {
+        "name": "Actual electricity fed in this month",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_actual_average_unit_price": {
+        "name": "Actual average feed-in price this month",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_actual_costs": {
+        "name": "Actual feed-in amount (comparison)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_expected_usage": {
+        "name": "Expected electricity fed in (comparison)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_expected_average_unit_price": {
+        "name": "Expected average feed-in price (comparison)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs_comparison": {
+        "name": "Expected feed-in amount (comparison)",
+        "state_attributes": {
+          "period": {"name": "Month"},
+          "last_meter_reading_date": {"name": "Last meter reading"},
+          "source_updated_at": {"name": "Retrieved at"},
+          "is_retained": {"name": "Retained after unsuccessful refresh", "state": {"true": "Yes", "false": "No"}}
+        }
+      },
       "smart_hvac_device_count": {
         "name": "Connected devices"
       },

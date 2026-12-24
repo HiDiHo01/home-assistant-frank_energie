@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, is_dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
@@ -16,8 +18,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from python_frank_energie.models import EnodeCharger
+from python_frank_energie.models import EnodeCharger, SmartBatteryAdjustableSettings
 
 
 from .const import (
@@ -31,6 +34,8 @@ from .const import (
     COMPONENT_TITLE,
     DATA_BATTERIES,
     DATA_BATTERY_DETAILS,
+    DATA_BATTERY_SETTINGS,
+    DATA_BATTERY_SETTINGS_FETCHED_AT,
     DATA_DELIVERY_SITE,
     DATA_ENODE_CHARGERS,
     DATA_ENODE_VEHICLES,
@@ -38,7 +43,11 @@ from .const import (
     MANUFACTURER_FRANK_ENERGIE,
     SERVICE_NAME_SETTINGS,
 )
-from .coordinator import FrankEnergieBatteryCoordinator, FrankEnergieCoordinator
+from .coordinator import (
+    BATTERY_SETTINGS_REFRESH_INTERVAL,
+    FrankEnergieBatteryCoordinator,
+    FrankEnergieCoordinator,
+)
 from .battery_results import (
     BatteryPeriod,
     BatteryPeriodEntity,
@@ -353,6 +362,42 @@ class FrankEnergieResolutionSelect(CoordinatorEntity, SelectEntity):
         _LOGGER.debug("Resolution updated: %s -> %s", option, value)
 
 
+def _expected_cycles_per_day(
+    settings: SmartBatteryAdjustableSettings, active: str | None
+) -> float | None:
+    """Read the estimate for one unambiguous active option, including zero."""
+    strategy = settings.imbalance_trading_strategy
+    if strategy is None or active is None:
+        return None
+    matches = [
+        option.expected_cycles_per_day
+        for option in strategy.options
+        if battery_state_value(option.code) == active
+    ]
+    if len(matches) != 1:
+        return None
+    cycles = matches[0]
+    if cycles is None or not isfinite(cycles) or cycles < 0:
+        return None
+    return cycles
+
+
+def _pending_deadlines(
+    settings: SmartBatteryAdjustableSettings, setting_name: str, now: datetime
+) -> dict[str, datetime]:
+    """Keep only future aware request and lock timestamps for this control."""
+    block = getattr(settings, setting_name)
+    deadlines = {
+        "request_update_before": block.request_update_before if block else None,
+        "locked_for_updates_till": settings.locked_for_updates_till,
+    }
+    return {
+        key: deadline
+        for key, deadline in deadlines.items()
+        if deadline is not None and deadline.utcoffset() is not None and deadline > now
+    }
+
+
 class FrankEnergieBatteryBaseSelect(
     CoordinatorEntity[FrankEnergieBatteryCoordinator], SelectEntity
 ):
@@ -376,6 +421,7 @@ class FrankEnergieBatteryBaseSelect(
         self._entry = entry
         self._battery_id = battery_id
         self._last_logged_missing_option: str | None = None
+        self._cancel_expiry: Callable[[], None] | None = None
 
         battery = self._get_battery()
         sb = battery.smart_battery if battery else None
@@ -478,20 +524,82 @@ class FrankEnergieBatteryBaseSelect(
             self._last_logged_missing_option = None
         return options
 
+    def _setting_insights(self) -> tuple[dict[str, object], datetime | None]:
+        """Return fresh advisory values and their next local expiry, without I/O."""
+        data = self.coordinator.data or {}
+        settings = (data.get(DATA_BATTERY_SETTINGS) or {}).get(self._battery_id)
+        fetched = (data.get(DATA_BATTERY_SETTINGS_FETCHED_AT) or {}).get(
+            self._battery_id
+        )
+        if not isinstance(settings, SmartBatteryAdjustableSettings) or fetched is None:
+            return {}, None
+        now = datetime.now(UTC)
+        expires = fetched + BATTERY_SETTINGS_REFRESH_INTERVAL
+        if not fetched <= now < expires:
+            return {}, None
+
+        deadlines = _pending_deadlines(settings, self._setting_name, now)
+        attributes: dict[str, object] = {
+            key: deadline.isoformat() for key, deadline in deadlines.items()
+        }
+        if self._setting_name == "imbalance_trading_strategy" and self.available:
+            cycles = _expected_cycles_per_day(settings, self.current_option)
+            if cycles is not None:
+                attributes["expected_cycles_per_day"] = cycles
+        if not attributes:
+            return {}, None
+        return attributes, min((expires, *deadlines.values()))
+
+    async def async_added_to_hass(self) -> None:
+        """Expire advisory attributes even when the next battery poll is delayed."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._clear_expiry)
+        self._schedule_expiry()
+
+    @callback
+    def _clear_expiry(self) -> None:
+        """Cancel the previous timer on refresh or removal."""
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+
+    @callback
+    def _schedule_expiry(self) -> None:
+        """Track the next deadline, lock expiry or settings cache boundary."""
+        self._clear_expiry()
+        _, expires = self._setting_insights()
+        if expires is not None:
+            self._cancel_expiry = async_track_point_in_utc_time(
+                self.hass, self._expire_insights, expires
+            )
+
+    @callback
+    def _expire_insights(self, _now: datetime) -> None:
+        """Rewrite only this select's state without requesting a refresh."""
+        self._cancel_expiry = None
+        self._handle_coordinator_update()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Recalculate local deadlines from the latest settings snapshot."""
+        self._schedule_expiry()
+        super()._handle_coordinator_update()
+
     @property
     def extra_state_attributes(self) -> dict[str, object] | None:
-        """Return whether and when the setting can change, and any pending change."""
+        """Keep request deadlines separate from pending and effective dates."""
+        attributes, _ = self._setting_insights()
         setting = self._get_adjustable_setting()
-        if setting is None:
-            return None
-        return {
-            "is_change_request_possible": setting.updatable,
-            "change_request_effective_date": _iso(setting.update_delayed_till),
-            "upcoming_change": battery_state_value(setting.pending),
-            "upcoming_change_effective_date": _iso(
-                setting.pending_value_effective_from
-            ),
-        }
+        if setting is not None:
+            attributes.update(
+                is_change_request_possible=setting.updatable,
+                change_request_effective_date=_iso(setting.update_delayed_till),
+                upcoming_change=battery_state_value(setting.pending),
+                upcoming_change_effective_date=_iso(
+                    setting.pending_value_effective_from
+                ),
+            )
+        return attributes or None
 
     async def _async_update_setting(self, api_key: str, option: str) -> None:
         """Send one setting change to the API and refresh on success.

@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.frank_energie.const import (
     DATA_BATTERIES,
     DATA_BATTERY_SETTINGS,
+    DATA_BATTERY_SETTINGS_FETCHED_AT,
     DATA_BATTERY_STATUS_HISTORY,
     DATA_BATTERY_STEERING_STATES,
     DATA_CONTRACT_PRICE_RESOLUTION_STATE,
@@ -4126,6 +4127,23 @@ async def test_battery_update_publishes_settings(
         "bat_1": "settings-bat_1",
         "bat_2": "settings-bat_2",
     }
+    fetched = result[DATA_BATTERY_SETTINGS_FETCHED_AT]
+    assert set(fetched) == {"bat_1", "bat_2"}
+    assert all(stamp.tzinfo is UTC for stamp in fetched.values())
+
+    batteries.batteries.reverse()
+    coordinator.invalidate_battery_settings("bat_1")
+    api.smart_battery_settings.side_effect = TimeoutError
+    with (
+        patch.object(coordinator, "_should_skip_api_calls", return_value=False),
+        patch.object(coordinator, "_is_smart_trading_enabled", return_value=True),
+        patch.object(coordinator, "_fetch_smart_batteries", return_value=batteries),
+    ):
+        refreshed = await coordinator._async_update_data()
+    assert refreshed[DATA_BATTERY_SETTINGS] == result[DATA_BATTERY_SETTINGS]
+    assert refreshed[DATA_BATTERY_SETTINGS_FETCHED_AT] == {"bat_2": fetched["bat_2"]}
+    assert api.smart_battery_settings.await_count == 3
+    api.smart_battery_settings.assert_awaited_with("bat_1")
 
 
 @pytest.mark.asyncio

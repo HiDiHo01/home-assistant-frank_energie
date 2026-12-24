@@ -503,7 +503,12 @@ def test_no_unused_or_missing_translation_keys() -> None:
         for description in SENSOR_TYPES
         if description.key.startswith("month_insights_")
     }
-    assert len(month_insights_keys) == 14
+    assert len(month_insights_keys) == 22
+    assert "month_insights_fixed_expected_costs" in month_insights_keys
+    assert (
+        sum(key.startswith("month_insights_feed_in_") for key in month_insights_keys)
+        == 7
+    )
     assert (
         len(
             {
@@ -543,6 +548,27 @@ def test_no_unused_or_missing_translation_keys() -> None:
     assert not missing_entity_keys, (
         f"Translation keys defined in code but missing from strings.json: {sorted(missing_entity_keys)}"
     )
+
+
+def test_month_and_battery_insight_attribute_names() -> None:
+    """Keep the source metadata and independent control deadlines localized."""
+    for locale in (STRINGS_FILE, *TRANSLATIONS_DIR.glob("*.json")):
+        entities = json.loads(locale.read_text(encoding="utf-8"))["entity"]
+        for key, sensor in entities["sensor"].items():
+            if key.startswith("month_insights_"):
+                assert set(sensor["state_attributes"]) == {
+                    "period",
+                    "source_updated_at",
+                    "last_meter_reading_date",
+                    "is_retained",
+                }
+        for control in ("battery_mode", "battery_strategy"):
+            attributes = entities["select"][control]["state_attributes"]
+            assert attributes["request_update_before"]["name"]
+            assert attributes["locked_for_updates_till"]["name"]
+            assert ("expected_cycles_per_day" in attributes) == (
+                control == "battery_strategy"
+            )
 
 
 def test_exception_translation_keys() -> None:

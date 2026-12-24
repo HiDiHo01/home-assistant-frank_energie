@@ -17,6 +17,7 @@ from custom_components.frank_energie.coordinator import (
 )
 from custom_components.frank_energie.rate_limit import RateLimitState
 from custom_components.frank_energie.sensor import (
+    FrankEnergieEntityDescription,
     FrankEnergieSensor,
     SENSOR_TYPES,
     _sensor_energy_contract,
@@ -41,6 +42,7 @@ def _insights(
     gas_excluded: bool = False,
     gas_unit: str = "m3",
     electricity_unit: str = "kWh",
+    feed_in_unit: str | None = "KWH",
 ) -> MonthInsights:
     """Parse a sanitized GraphQL response with deliberately distinct amounts."""
     result = MonthInsights.from_dict(
@@ -48,10 +50,21 @@ def _insights(
             "data": {
                 "monthInsights": {
                     "_id": f"synthetic|{period}",
-                    "lastMeterReadingDate": f"{period}-13T00:00:00+00:00",
+                    "lastMeterReadingDate": f"{period}-13",
                     "gasExcluded": gas_excluded,
                     "expectedCostsGas": 71.5,
                     "expectedCostsElectricity": 52.5,
+                    "expectedCostsFixed": 12.75,
+                    "expectedCostsFeedIn": -8.25,
+                    "feedInDifference": {
+                        "actualUsage": -20.0,
+                        "actualAverageUnitPrice": 0.15,
+                        "actualCosts": -3.0,
+                        "expectedUsage": -22.0,
+                        "expectedAverageUnitPrice": 0.1,
+                        "expectedCosts": -2.2,
+                        "unit": feed_in_unit,
+                    },
                     "gasDifference": {
                         "actualUsage": 4.0,
                         "actualAverageUnitPrice": 1.5,
@@ -78,7 +91,7 @@ def _insights(
     return result
 
 
-def _description(commodity: str, metric: str):
+def _description(commodity: str, metric: str) -> FrankEnergieEntityDescription:
     """Return an independently keyed monthly finance description."""
     return next(
         item
@@ -110,17 +123,117 @@ def test_all_fourteen_cost_fields(commodity: str, metric: str, field: str) -> No
     assert description.translation_key == description.key
 
 
-def test_registration_has_fourteen_unique_scoped_descriptions() -> None:
-    """Add seven sensors per commodity without altering previous unique keys."""
+def test_registration_has_unique_scoped_descriptions() -> None:
+    """Keep the seven gas, fourteen electricity and single shared sensors distinct."""
     keys = [item.key for item in SENSOR_TYPES]
     assert len(keys) == len(set(keys))
     entries = [item for item in SENSOR_TYPES if item.requires_known_contract]
-    assert len(entries) == 14
+    assert len(entries) == 22
     assert sum(item.is_gas for item in entries) == 7
-    assert sum(item.is_electricity for item in entries) == 7
+    assert sum(item.is_electricity for item in entries) == 14
+    assert _sensor_energy_contract(_description("fixed", "expected_costs")) is None
 
 
-@pytest.mark.parametrize("commodity", ("electricity", "gas"))
+@pytest.mark.parametrize(
+    ("metric", "amount", "unit"),
+    [
+        ("expected_costs", -8.25, "€"),
+        ("actual_usage", -20.0, "kWh"),
+        ("actual_average_unit_price", 0.15, "€/kWh"),
+        ("actual_costs", -3.0, "€"),
+        ("expected_usage", -22.0, "kWh"),
+        ("expected_average_unit_price", 0.1, "€/kWh"),
+        ("expected_costs_comparison", -2.2, "€"),
+    ],
+)
+def test_export_preserves_provider_fields(
+    metric: str, amount: float, unit: str
+) -> None:
+    """Do not borrow import units, infer a sign or combine both expected amounts."""
+    description = _description("feed_in", metric)
+    assert _sensor_energy_contract(description) == "ELECTRICITY"
+    assert not description.is_feed_in
+    assert description.state_class is None
+    coordinator = MagicMock()
+    coordinator.data = {
+        const.DATA_MONTH_INSIGHTS: _insights(electricity_unit="m3"),
+        const.DATA_MONTH_INSIGHTS_PERIOD: "2026-11",
+        const.DATA_MONTH_INSIGHTS_FETCHED_AT: datetime(2026, 11, 14, tzinfo=UTC),
+    }
+    sensor = FrankEnergieSensor(coordinator, description, MagicMock())
+    assert sensor.native_value == pytest.approx(amount)
+    assert sensor.native_unit_of_measurement == unit
+    assert sensor.extra_state_attributes == {
+        "period": "2026-11",
+        "source_updated_at": "2026-11-14T00:00:00+00:00",
+        "last_meter_reading_date": "2026-11-13T00:00:00+00:00",
+        "is_retained": False,
+    }
+
+
+@pytest.mark.parametrize("unit", [None, "", "m³", "Wh"])
+def test_export_missing_or_invalid_unit_isolated(unit: str | None) -> None:
+    """Keep signed amounts and valid import data when the export unit is unusable."""
+    data = {const.DATA_MONTH_INSIGHTS: _insights(feed_in_unit=unit)}
+    for metric in (
+        "actual_usage",
+        "expected_usage",
+        "actual_average_unit_price",
+        "expected_average_unit_price",
+    ):
+        assert _description("feed_in", metric).value_fn(data) is None
+    assert _description("feed_in", "actual_costs").value_fn(data) == -3.0
+    assert _description("electricity", "actual_usage").value_fn(data) == 14.0
+
+
+def test_missing_export_comparison_preserves_month_components() -> None:
+    """Reproduce the second redacted response shape from SDK issue 266."""
+    insights = MonthInsights.from_dict(
+        {
+            "data": {
+                "monthInsights": {
+                    "_id": "synthetic|2026-11",
+                    "expectedCostsFixed": 12.75,
+                    "expectedCostsFeedIn": 0,
+                    "lastMeterReadingDate": "2026-11-13",
+                    "feedInDifference": None,
+                }
+            }
+        }
+    )
+    data = {const.DATA_MONTH_INSIGHTS: insights}
+    assert _description("fixed", "expected_costs").value_fn(data) == 12.75
+    assert _description("feed_in", "expected_costs").value_fn(data) == 0
+    for metric, _field in FIELDS[1:]:
+        assert _description("feed_in", metric).value_fn(data) is None
+
+
+def test_partial_month_insights_preserve_independent_zero_values() -> None:
+    """Accept an explicit zero for each available field without inventing the rest."""
+    insights = MonthInsights.from_dict(
+        {
+            "data": {
+                "monthInsights": {
+                    "_id": "synthetic|2026-11",
+                    "expectedCostsFixed": 0,
+                    "feedInDifference": {
+                        "unit": "kWh",
+                        "actualUsage": 0,
+                        "actualCosts": 0,
+                    },
+                }
+            }
+        }
+    )
+    data = {const.DATA_MONTH_INSIGHTS: insights}
+    assert _description("fixed", "expected_costs").value_fn(data) == 0
+    assert _description("feed_in", "actual_usage").value_fn(data) == 0
+    assert _description("feed_in", "actual_costs").value_fn(data) == 0
+    assert _description("feed_in", "expected_costs").value_fn(data) is None
+    assert _description("feed_in", "expected_costs_comparison").value_fn(data) is None
+
+
+@pytest.mark.parametrize("commodity", ("electricity", "gas", "feed_in"))
 @pytest.mark.parametrize("metric,field", FIELDS)
 def test_missing_insights_is_unknown(commodity: str, metric: str, field: str) -> None:
     """Absent MonthInsights cannot be turned into a valid numeric value."""
@@ -194,7 +307,7 @@ def test_month_insights_parser_preserves_present_zero_and_missing_values(
     )
 
 
-@pytest.mark.parametrize("commodity", ("electricity", "gas"))
+@pytest.mark.parametrize("commodity", ("electricity", "gas", "feed_in"))
 @pytest.mark.parametrize(
     ("value", "expected"),
     (
@@ -215,6 +328,7 @@ def test_month_insights_only_reports_finite_values(
         gasExcluded=False,
         electricityDifference=difference,
         gasDifference=difference,
+        feedInDifference=difference,
     )
     result = _description(commodity, "actual_costs").value_fn(
         {const.DATA_MONTH_INSIGHTS: insights}
@@ -293,6 +407,7 @@ def test_month_attributes_do_not_leak_source_identifier() -> None:
         const.DATA_MONTH_INSIGHTS_FETCHED_AT: datetime(2026, 11, 14, tzinfo=UTC),
     }
     assert desc.attr_fn(data) == {
+        "is_retained": False,
         "period": "2026-11",
         "source_updated_at": "2026-11-14T00:00:00+00:00",
     }
@@ -548,6 +663,10 @@ def test_store_month_insights_retains_same_site_month_and_original_timestamp() -
     assert result[const.DATA_MONTH_INSIGHTS] is insights
     assert result[const.DATA_MONTH_INSIGHTS_PERIOD] == "2026-11"
     assert result[const.DATA_MONTH_INSIGHTS_FETCHED_AT] is fetched_at
+    export = _description("feed_in", "expected_costs")
+    assert export.value_fn(result) == -8.25
+    assert export.attr_fn(result)["is_retained"] is True
+    assert export.attr_fn(result)["source_updated_at"] == fetched_at.isoformat()
 
 
 @pytest.mark.parametrize(

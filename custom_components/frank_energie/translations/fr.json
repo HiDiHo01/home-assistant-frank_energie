@@ -288,6 +288,12 @@
           "unknown": "Inconnu"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Demander le changement avant le"
+          },
+          "locked_for_updates_till": {
+            "name": "Modifications bloquées jusqu’au"
+          },
           "change_request_effective_date": {
             "name": "Date d'effet de la demande de modification"
           },
@@ -324,6 +330,15 @@
           "unknown": "Inconnu"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Demander le changement avant le"
+          },
+          "locked_for_updates_till": {
+            "name": "Modifications bloquées jusqu’au"
+          },
+          "expected_cycles_per_day": {
+            "name": "Nombre estimé de cycles par jour"
+          },
           "change_request_effective_date": {
             "name": "Date d'effet de la demande de modification"
           },
@@ -425,20 +440,204 @@
       "battery_period_length": {
         "name": "Durée de la période"
       },
-      "month_insights_electricity_expected_costs": {"name":"Coût prévu de l’électricité (MonthInsights)"},
-      "month_insights_electricity_actual_usage": {"name":"Consommation réelle d’électricité (MonthInsights)"},
-      "month_insights_electricity_actual_average_unit_price": {"name":"Prix unitaire réel moyen de l’électricité (MonthInsights)"},
-      "month_insights_electricity_actual_costs": {"name":"Coût réel de l’électricité (MonthInsights)"},
-      "month_insights_electricity_expected_usage": {"name":"Consommation prévue d’électricité (MonthInsights)"},
-      "month_insights_electricity_expected_average_unit_price": {"name":"Prix unitaire prévu moyen de l’électricité (MonthInsights)"},
-      "month_insights_electricity_expected_costs_comparison": {"name":"Comparaison du coût prévu de l’électricité (MonthInsights)"},
-      "month_insights_gas_expected_costs": {"name":"Coût prévu du gaz (MonthInsights)"},
-      "month_insights_gas_actual_usage": {"name":"Consommation réelle de gaz (MonthInsights)"},
-      "month_insights_gas_actual_average_unit_price": {"name":"Prix unitaire réel moyen du gaz (MonthInsights)"},
-      "month_insights_gas_actual_costs": {"name":"Coût réel du gaz (MonthInsights)"},
-      "month_insights_gas_expected_usage": {"name":"Consommation prévue de gaz (MonthInsights)"},
-      "month_insights_gas_expected_average_unit_price": {"name":"Prix unitaire prévu moyen du gaz (MonthInsights)"},
-      "month_insights_gas_expected_costs_comparison": {"name":"Comparaison du coût prévu du gaz (MonthInsights)"},
+      "month_insights_electricity_expected_costs": {
+        "name": "Coût prévu de l’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_actual_usage": {
+        "name": "Consommation réelle d’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_actual_average_unit_price": {
+        "name": "Prix unitaire réel moyen de l’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_actual_costs": {
+        "name": "Coût réel de l’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_expected_usage": {
+        "name": "Consommation prévue d’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_expected_average_unit_price": {
+        "name": "Prix unitaire prévu moyen de l’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_electricity_expected_costs_comparison": {
+        "name": "Comparaison du coût prévu de l’électricité (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_expected_costs": {
+        "name": "Coût prévu du gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_actual_usage": {
+        "name": "Consommation réelle de gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_actual_average_unit_price": {
+        "name": "Prix unitaire réel moyen du gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_actual_costs": {
+        "name": "Coût réel du gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_expected_usage": {
+        "name": "Consommation prévue de gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_expected_average_unit_price": {
+        "name": "Prix unitaire prévu moyen du gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_gas_expected_costs_comparison": {
+        "name": "Comparaison du coût prévu du gaz (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_fixed_expected_costs": {
+        "name": "Frais fixes prévus ce mois-ci",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs": {
+        "name": "Montant prévu pour l’injection ce mois-ci",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_actual_usage": {
+        "name": "Électricité injectée ce mois-ci",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_actual_average_unit_price": {
+        "name": "Prix moyen réel d’injection ce mois-ci",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_actual_costs": {
+        "name": "Montant réel de l’injection (comparaison)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_expected_usage": {
+        "name": "Injection prévue (comparaison)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_expected_average_unit_price": {
+        "name": "Prix moyen d’injection prévu (comparaison)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs_comparison": {
+        "name": "Montant prévu pour l’injection (comparaison)",
+        "state_attributes": {
+          "period": {"name": "Mois"},
+          "last_meter_reading_date": {"name": "Dernier relevé de compteur"},
+          "source_updated_at": {"name": "Données récupérées le"},
+          "is_retained": {"name": "Valeur conservée après échec de l’actualisation", "state": {"true": "Oui", "false": "Non"}}
+        }
+      },
       "smart_hvac_device_count": {
         "name": "Appareils associés"
       },
