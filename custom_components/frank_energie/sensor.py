@@ -78,6 +78,7 @@ from .const import (
     DATA_MONTH_INSIGHTS,
     DATA_MONTH_INSIGHTS_FETCHED_AT,
     DATA_MONTH_INSIGHTS_PERIOD,
+    DATA_MONTH_INSIGHTS_RETAINED,
     DATA_MONTH_SUMMARY,
     DATA_MONTH_SUMMARY_FETCHED_AT,
     DATA_PV_SUMMARY,
@@ -377,7 +378,7 @@ class FrankEnergieEntityDescription(
     is_battery_session: bool = False
     invoice_based: bool = False
     requires_known_contract: bool = False
-    month_insights_unit_kind: str | None = None
+    month_insights_unit: tuple[str, str] | None = None
 
     def __post_init__(self):
         # Convert string device_class to enum if necessary
@@ -1764,12 +1765,25 @@ def _monthly_cost_attributes(data: FrankEnergieData) -> dict[str, object]:
     return result
 
 
+_MONTH_COMPONENT_FIELDS: Final = {
+    "electricity": "expectedCostsElectricity",
+    "gas": "expectedCostsGas",
+    "feed_in": "expectedCostsFeedIn",
+    "fixed": "expectedCostsFixed",
+}
+_MONTH_DIFFERENCE_FIELDS: Final = {
+    "electricity": "electricityDifference",
+    "gas": "gasDifference",
+    "feed_in": "feedInDifference",
+}
+
+
 def _month_insights_unit(data: FrankEnergieData, commodity: str) -> str | None:
     """Accept only verified units returned by the corresponding Difference."""
     insights = data.get(DATA_MONTH_INSIGHTS)
     if insights is None or (commodity == "gas" and insights.gasExcluded):
         return None
-    difference = getattr(insights, f"{commodity}Difference", None)
+    difference = getattr(insights, _MONTH_DIFFERENCE_FIELDS[commodity], None)
     unit = getattr(difference, "unit", None)
     if not isinstance(unit, str):
         return None
@@ -1782,34 +1796,20 @@ def _month_insights_unit(data: FrankEnergieData, commodity: str) -> str | None:
 
 
 def _month_insights_value(
-    data: FrankEnergieData, *, commodity: str, field_name: str
+    data: FrankEnergieData, *, commodity: str, field_name: str, kind: str
 ) -> float | None:
     """Return a finite MonthInsights value while keeping missing fields unknown."""
     insights = data.get(DATA_MONTH_INSIGHTS)
     if insights is None or (commodity == "gas" and insights.gasExcluded):
         return None
     if field_name == "component":
-        value = getattr(
-            insights,
-            "expectedCostsGas" if commodity == "gas" else "expectedCostsElectricity",
-            None,
+        return _monetary_amount(
+            getattr(insights, _MONTH_COMPONENT_FIELDS[commodity], None)
         )
-    else:
-        difference = getattr(insights, f"{commodity}Difference", None)
-        value = getattr(difference, field_name, None)
-        if (
-            field_name
-            in (
-                "actualUsage",
-                "expectedUsage",
-                "actualAverageUnitPrice",
-                "expectedAverageUnitPrice",
-            )
-            and _month_insights_unit(data, commodity) is None
-        ):
-            return None
-    amount = _monetary_amount(value)
-    return amount
+    if kind != "cost" and _month_insights_unit(data, commodity) is None:
+        return None
+    difference = getattr(insights, _MONTH_DIFFERENCE_FIELDS[commodity], None)
+    return _monetary_amount(getattr(difference, field_name, None))
 
 
 def _month_insights_attributes(data: FrankEnergieData) -> dict[str, object]:
@@ -1817,7 +1817,9 @@ def _month_insights_attributes(data: FrankEnergieData) -> dict[str, object]:
     insights = data.get(DATA_MONTH_INSIGHTS)
     if insights is None:
         return {}
-    attributes: dict[str, object] = {}
+    attributes: dict[str, object] = {
+        "is_retained": data.get(DATA_MONTH_INSIGHTS_RETAINED, False)
+    }
     period = data.get(DATA_MONTH_INSIGHTS_PERIOD)
     if isinstance(period, str):
         attributes["period"] = period
@@ -1835,31 +1837,36 @@ def _month_insights_description(
 ) -> FrankEnergieEntityDescription:
     """Build one contract-scoped, typed MonthInsights sensor description."""
     is_cost = kind == "cost"
+    # Keep existing import/gas statistics. The new comparison and forecast
+    # snapshots are revisable and should never be accumulated by Recorder.
+    state_class = None
+    if commodity in ("electricity", "gas"):
+        state_class = (
+            SensorStateClass.TOTAL if is_cost else SensorStateClass.MEASUREMENT
+        )
     return FrankEnergieEntityDescription(
         key=f"month_insights_{commodity}_{metric}",
         translation_key=f"month_insights_{commodity}_{metric}",
         authenticated=True,
         requires_known_contract=True,
-        is_electricity=commodity == "electricity",
+        is_electricity=commodity in ("electricity", "feed_in"),
         is_gas=commodity == "gas",
         service_name=SERVICE_NAME_COSTS,
         icon="mdi:currency-eur" if is_cost else "mdi:chart-line",
         device_class=SensorDeviceClass.MONETARY if is_cost else None,
-        state_class=(
-            SensorStateClass.TOTAL if is_cost else SensorStateClass.MEASUREMENT
-        ),
+        state_class=state_class,
         native_unit_of_measurement=CURRENCY_EURO if is_cost else None,
         suggested_display_precision=2 if is_cost else 3,
-        month_insights_unit_kind=None if is_cost else kind,
+        month_insights_unit=None if is_cost else (commodity, kind),
         value_fn=partial(
-            _month_insights_value, commodity=commodity, field_name=field_name
+            _month_insights_value, commodity=commodity, field_name=field_name, kind=kind
         ),
         attr_fn=_month_insights_attributes,
     )
 
 
 def _month_insights_descriptions() -> tuple[FrankEnergieEntityDescription, ...]:
-    """Define seven independent cost, usage and unit-price fields per commodity."""
+    """Register one shared fixed amount and seven fields per comparison."""
     fields = (
         ("expected_costs", "component", "cost"),
         ("actual_usage", "actualUsage", "usage"),
@@ -1869,9 +1876,11 @@ def _month_insights_descriptions() -> tuple[FrankEnergieEntityDescription, ...]:
         ("expected_average_unit_price", "expectedAverageUnitPrice", "unit_price"),
         ("expected_costs_comparison", "expectedCosts", "cost"),
     )
-    return tuple(
+    return (
+        _month_insights_description("fixed", "expected_costs", "component", "cost"),
+    ) + tuple(
         _month_insights_description(commodity, metric, field_name, kind)
-        for commodity in ("electricity", "gas")
+        for commodity in _MONTH_DIFFERENCE_FIELDS
         for metric, field_name, kind in fields
     )
 
@@ -4330,11 +4339,10 @@ class FrankEnergieSensor(
         except (TypeError, IndexError, ValueError, AttributeError):
             return None
 
-    def _month_insights_native_unit(self, kind: str) -> str | None:
+    def _month_insights_native_unit(self, commodity: str, kind: str) -> str | None:
         """Resolve the validated unit for a MonthInsights sensor."""
         if self.coordinator.data is None:
             return None
-        commodity = "gas" if self.entity_description.is_gas else "electricity"
         unit = _month_insights_unit(self.coordinator.data, commodity)
         if kind == "unit_price" and unit is not None:
             return f"{CURRENCY_EURO}/{unit}"
@@ -4345,9 +4353,9 @@ class FrankEnergieSensor(
     @property
     def native_unit_of_measurement(self) -> str | None:
         """Return the unit of measurement, including verified monthly units."""
-        kind = self.entity_description.month_insights_unit_kind
-        if kind is not None:
-            return self._month_insights_native_unit(kind)
+        month_unit = self.entity_description.month_insights_unit
+        if month_unit is not None:
+            return self._month_insights_native_unit(*month_unit)
         if self._attr_unit_of_measurement == UNIT_GAS_NL:
             data = self.coordinator.data
             if data is not None:

@@ -1,6 +1,6 @@
 import logging
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from python_frank_energie.domain import (
@@ -11,6 +11,7 @@ from python_frank_energie.domain import (
 )
 from python_frank_energie.models import (
     SmartBattery,
+    SmartBatteryAdjustableSettings,
     SmartBatteryDetails,
     SmartBatterySettings,
     SmartBatterySummary,
@@ -18,6 +19,7 @@ from python_frank_energie.models import (
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.select import DOMAIN as SELECT_DOMAIN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -26,6 +28,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import (
     MockConfigEntry,
     MockEntityPlatform,
+    async_fire_time_changed,
 )
 
 from custom_components.frank_energie.const import (
@@ -33,7 +36,11 @@ from custom_components.frank_energie.const import (
     DATA_BATTERIES,
     DATA_BATTERY_DETAILS,
     DATA_BATTERY_SETTINGS,
+    DATA_BATTERY_SETTINGS_FETCHED_AT,
     DOMAIN,
+)
+from custom_components.frank_energie.coordinator import (
+    BATTERY_SETTINGS_REFRESH_INTERVAL,
 )
 from custom_components.frank_energie.select import (
     SELECT_DESCRIPTIONS,
@@ -556,6 +563,182 @@ def _battery_entity_id(
     )
     assert entity_id is not None, key
     return entity_id
+
+
+def _strategy_insights(cycles: float) -> SmartBatteryAdjustableSettings:
+    """Parse synthetic settings with different deadlines, pending and current codes."""
+    return SmartBatteryAdjustableSettings.from_dict(
+        {
+            "lockedForUpdatesTill": "2026-11-05T08:03:00Z",
+            "batteryMode": {
+                "current": "IMBALANCE_TRADING",
+                "updatable": False,
+                "options": None,
+                "requestUpdateBefore": "2026-11-05T09:05:00+01:00",
+            },
+            "imbalanceTradingStrategy": {
+                "current": "BALANCED",
+                "pending": "CONSERVATIVE",
+                "pendingValueEffectiveFrom": "2026-11-06T00:00:00Z",
+                "updateDelayedTill": "2026-11-05T23:00:00Z",
+                "updatable": True,
+                "requestUpdateBefore": "2026-11-05T08:10:00Z",
+                "options": [
+                    {"code": "CONSERVATIVE", "expectedCyclesPerDay": 0.5},
+                    {"code": "BALANCED", "expectedCyclesPerDay": 0.8},
+                    {
+                        "code": "AGGRESSIVE",
+                        "expectedCyclesPerDay": cycles,
+                        "expectedResultPercentDelta": 8,
+                    },
+                ],
+            },
+        }
+    )
+
+
+async def test_strategy_insights_expire_without_polling(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Select the live code by battery ID and expire advisory data without I/O."""
+    start = datetime(2026, 11, 5, 8, tzinfo=UTC)
+    freezer.move_to(start)
+    inventory = ("first", "second")
+    coordinator = await _add_battery_selects(
+        hass,
+        {
+            DATA_BATTERY_DETAILS: [
+                _details(SmartBatteryMode.IMBALANCE_TRADING, battery_id=item)
+                for item in reversed(inventory)
+            ],
+            DATA_BATTERY_SETTINGS: {
+                "first": _strategy_insights(1.75),
+                "second": _strategy_insights(0.0),
+            },
+            DATA_BATTERY_SETTINGS_FETCHED_AT: dict.fromkeys(inventory, start),
+        },
+        battery_ids=inventory,
+    )
+    mode = _battery_entity_id(hass, "battery_mode", "first")
+    strategy = _battery_entity_id(hass, "battery_strategy", "first")
+    other = _battery_entity_id(hass, "battery_strategy", "second")
+    attributes = hass.states.get(strategy).attributes
+    assert hass.states.get(strategy).state == "aggressive"
+    assert attributes["expected_cycles_per_day"] == 1.75
+    assert "expected_result_percent_delta" not in attributes
+    assert hass.states.get(other).attributes["expected_cycles_per_day"] == 0
+    assert attributes["request_update_before"] == "2026-11-05T08:10:00+00:00"
+    assert attributes["locked_for_updates_till"] == "2026-11-05T08:03:00+00:00"
+    assert attributes["change_request_effective_date"] == "2026-11-05T23:00:00+00:00"
+    assert attributes["upcoming_change_effective_date"] == "2026-11-06T00:00:00+00:00"
+    assert (
+        hass.states.get(mode).attributes["request_update_before"]
+        == "2026-11-05T08:05:00+00:00"
+    )
+    assert "expected_cycles_per_day" not in hass.states.get(mode).attributes
+
+    async def advance(elapsed: timedelta) -> None:
+        """Trigger only timers due by the requested instant."""
+        freezer.move_to(start + elapsed)
+        async_fire_time_changed(hass, start + elapsed)
+        await hass.async_block_till_done()
+
+    await advance(timedelta(minutes=5))
+    assert "request_update_before" not in hass.states.get(mode).attributes
+    assert "locked_for_updates_till" not in hass.states.get(strategy).attributes
+    assert "request_update_before" in hass.states.get(strategy).attributes
+    await advance(BATTERY_SETTINGS_REFRESH_INTERVAL)
+    expired = hass.states.get(strategy).attributes
+    assert "request_update_before" not in expired
+    assert "expected_cycles_per_day" not in expired
+    assert expired["upcoming_change"] == "conservative"
+    coordinator.async_request_refresh.assert_not_called()
+    coordinator.api.smart_battery_settings.assert_not_called()
+    coordinator.async_update_battery_settings.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["missing", "unknown", "duplicate", "negative", "infinite", "null", "invalidated"],
+)
+def test_unusable_cycle_estimate_keeps_select_working(
+    mock_coordinator: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    case: str,
+) -> None:
+    """Omit unreliable estimates while retaining the existing select metadata."""
+    freezer.move_to("2026-11-05T08:00:00Z")
+    settings = _strategy_insights(1.25)
+    strategy = settings.imbalance_trading_strategy
+    assert strategy is not None
+    if case == "missing":
+        strategy.options.clear()
+    elif case == "duplicate":
+        strategy.options.append(strategy.options[-1])
+    elif case == "unknown":
+        strategy.current = SmartBatteryImbalanceStrategy.UNKNOWN
+    else:
+        strategy.options[-1].expected_cycles_per_day = {
+            "negative": -1.0,
+            "infinite": float("inf"),
+            "null": None,
+            "invalidated": 1.25,
+        }[case]
+    mock_coordinator.data = {
+        DATA_BATTERY_SETTINGS: {_BATTERY_ID: settings},
+        DATA_BATTERY_SETTINGS_FETCHED_AT: {}
+        if case == "invalidated"
+        else {_BATTERY_ID: datetime.now(UTC)},
+        DATA_BATTERY_DETAILS: [
+            _details(
+                SmartBatteryMode.TRADING,
+                SmartBatteryImbalanceStrategy.UNKNOWN
+                if case == "unknown"
+                else SmartBatteryImbalanceStrategy.AGGRESSIVE,
+            )
+        ],
+    }
+    entity = _select(
+        FrankEnergieBatteryStrategySelect,
+        mock_coordinator,
+        mock_config_entry,
+        "battery_strategy",
+    )
+    assert entity.available
+    assert "expected_cycles_per_day" not in entity.extra_state_attributes
+    assert entity.extra_state_attributes["upcoming_change"] == "conservative"
+    assert ("request_update_before" in entity.extra_state_attributes) == (
+        case != "invalidated"
+    )
+
+
+def test_battery_lock_without_mode_options(
+    mock_coordinator: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A missing mode block cannot hide an independently reported battery lock."""
+    freezer.move_to("2026-11-05T08:00:00Z")
+    settings = SmartBatteryAdjustableSettings.from_dict(
+        {"lockedForUpdatesTill": "2026-11-05T08:03:00Z"}
+    )
+    mock_coordinator.data = {
+        DATA_BATTERY_SETTINGS: {_BATTERY_ID: settings},
+        DATA_BATTERY_SETTINGS_FETCHED_AT: {_BATTERY_ID: datetime.now(UTC)},
+        DATA_BATTERY_DETAILS: [_details(SmartBatteryMode.TRADING)],
+    }
+    mode = _select(
+        FrankEnergieBatteryModeSelect,
+        mock_coordinator,
+        mock_config_entry,
+        "battery_mode",
+    )
+    assert (
+        mode.extra_state_attributes["locked_for_updates_till"]
+        == "2026-11-05T08:03:00+00:00"
+    )
+    assert "request_update_before" not in mode.extra_state_attributes
 
 
 async def test_imbalance_trading_battery_reaches_the_state_machine(

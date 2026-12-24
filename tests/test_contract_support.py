@@ -17,6 +17,7 @@ from python_frank_energie import FrankEnergie
 from python_frank_energie.exceptions import RequestException
 from python_frank_energie.models import (
     MarketPrices,
+    MonthInsights,
     PriceData,
     SmartBatteries,
     SmartBattery,
@@ -122,6 +123,118 @@ def _api_for_contracts(contracts: tuple[str, ...], resolution: int) -> AsyncMock
     api.prices.side_effect = public_prices
     api.user_prices.side_effect = user_prices
     return api
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_monthly_costs_are_site_scoped(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Share one read across all Costs entities and isolate failures and rollover."""
+    freezer.move_to("2026-12-31T22:58:00Z")
+    registry = er.async_get(hass)
+    gas_api = _api_for_contracts(("GAS",), 15)
+    dual_api = _api_for_contracts(("ELECTRICITY", "GAS"), 15)
+
+    async def setup(site: str, api: AsyncMock, fixed: float) -> MockConfigEntry:
+        """Load a real entry without a Smart Feed-In enrollment or export estimate."""
+        api.month_insights.return_value = MonthInsights.from_dict(
+            {
+                "data": {
+                    "monthInsights": {
+                        "_id": f"{site}|2026-12",
+                        "expectedCostsFixed": fixed,
+                        "expectedCostsFeedIn": -2.0,
+                        "feedInDifference": {
+                            "unit": "kWh",
+                            "actualUsage": 0.0,
+                            "expectedCosts": -1.0,
+                        },
+                    }
+                }
+            }
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id=site,
+            data={
+                "site_reference": site,
+                "access_token": "fixture",
+                "token": "fixture-refresh",
+            },
+        )
+        entry.add_to_hass(hass)
+        with patch("custom_components.frank_energie.FrankEnergie", return_value=api):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+        api.month_insights.assert_awaited_once_with(site, "2026-12")
+        return entry
+
+    def sensor_id(site: str, key: str) -> str:
+        """Resolve an entity through its site-specific registry identity."""
+        result = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{site}.month_insights_{key}"
+        )
+        assert result is not None
+        return result
+
+    gas = await setup("test-site", gas_api, 12.5)
+    dual = await setup("other-site", dual_api, 9.0)
+    try:
+        gas_fixed = sensor_id("test-site", "fixed_expected_costs")
+        fixed_id = sensor_id("other-site", "fixed_expected_costs")
+        export = sensor_id("other-site", "feed_in_expected_costs")
+        assert (
+            registry.async_get_entity_id(
+                "sensor", DOMAIN, "test-site.month_insights_feed_in_expected_costs"
+            )
+            is None
+        )
+        assert (
+            registry.async_get(export).device_id
+            == registry.async_get(fixed_id).device_id
+        )
+        assert float(hass.states.get(gas_fixed).state) == 12.5
+        assert float(hass.states.get(fixed_id).state) == 9
+        assert float(hass.states.get(export).state) == -2
+        comparison = sensor_id("other-site", "feed_in_expected_costs_comparison")
+        assert float(hass.states.get(comparison).state) == -1
+        assert (
+            float(
+                hass.states.get(sensor_id("other-site", "feed_in_actual_usage")).state
+            )
+            == 0
+        )
+        assert (
+            hass.states.get(sensor_id("other-site", "feed_in_actual_costs")).state
+            == STATE_UNAVAILABLE
+        )
+        with patch(
+            "custom_components.frank_energie.FrankEnergie", return_value=dual_api
+        ):
+            assert await hass.config_entries.async_reload(dual.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+        assert sensor_id("other-site", "feed_in_expected_costs") == export
+        assert dual_api.month_insights.await_count == 2
+        previous = hass.states.get(export).attributes["source_updated_at"]
+        dual_api.month_insights.side_effect = TimeoutError
+        freezer.tick(timedelta(seconds=30))
+        await dual.runtime_data.statistics_coordinator.async_refresh()
+        retained = hass.states.get(export)
+        assert retained.attributes["is_retained"] is True
+        assert retained.attributes["source_updated_at"] == previous
+        assert float(retained.state) == -2
+        assert hass.states.get(gas_fixed).attributes["is_retained"] is False
+        assert gas_api.month_insights.await_args_list == [call("test-site", "2026-12")]
+        freezer.move_to("2026-12-31T23:01:00Z")
+        await dual.runtime_data.statistics_coordinator.async_refresh()
+        dual_api.month_insights.assert_awaited_with("other-site", "2027-01")
+        assert hass.states.get(export).state == STATE_UNAVAILABLE
+        assert hass.states.get(fixed_id).state == STATE_UNAVAILABLE
+        assert gas_api.month_insights.await_args_list == [call("test-site", "2026-12")]
+    finally:
+        assert await hass.config_entries.async_unload(dual.entry_id)
+        assert await hass.config_entries.async_unload(gas.entry_id)
+        await hass.async_block_till_done()
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

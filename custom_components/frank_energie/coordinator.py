@@ -88,6 +88,7 @@ from .const import (
     DATA_BATTERY_DETAILS,
     DATA_BATTERY_SESSIONS,
     DATA_BATTERY_SETTINGS,
+    DATA_BATTERY_SETTINGS_FETCHED_AT,
     DATA_BATTERY_STATUS_HISTORY,
     DATA_BATTERY_STEERING_STATES,
     DATA_CONTRACT_PRICE_RESOLUTION_STATE,
@@ -100,6 +101,7 @@ from .const import (
     DATA_MONTH_INSIGHTS,
     DATA_MONTH_INSIGHTS_FETCHED_AT,
     DATA_MONTH_INSIGHTS_PERIOD,
+    DATA_MONTH_INSIGHTS_RETAINED,
     DATA_MONTH_SUMMARY,
     DATA_MONTH_SUMMARY_FETCHED_AT,
     DATA_PV_SUMMARY,
@@ -430,6 +432,9 @@ class FrankEnergieData(TypedDict):
     month_insights_fetched_at: datetime | None
     """Original, timezone-aware UTC fetch time for retained insights."""
 
+    month_insights_retained: bool
+    """Whether the latest read reused a previous same-site, same-month result."""
+
     month_summary: MonthSummary | None
     """Optional summary data for the month."""
 
@@ -474,6 +479,9 @@ class FrankEnergieData(TypedDict):
 
     smart_battery_settings: dict[str, object]
     """Per-battery adjustable settings and options, keyed by battery ID."""
+
+    smart_battery_settings_fetched_at: dict[str, datetime]
+    """Successful settings fetch times for unambiguous batteries in this poll."""
 
     smart_battery_steering_states: dict[str, SmartBatteryStatus]
     """Accepted plans for live, unambiguous battery summaries in this poll."""
@@ -525,6 +533,7 @@ def _empty_data() -> FrankEnergieData:
         DATA_MONTH_INSIGHTS: None,
         DATA_MONTH_INSIGHTS_PERIOD: None,
         DATA_MONTH_INSIGHTS_FETCHED_AT: None,
+        DATA_MONTH_INSIGHTS_RETAINED: False,
         DATA_MONTH_SUMMARY: None,
         DATA_MONTH_SUMMARY_FETCHED_AT: None,
         DATA_INVOICES: None,
@@ -539,6 +548,7 @@ def _empty_data() -> FrankEnergieData:
         DATA_BATTERY_DETAILS: [],
         DATA_BATTERY_SESSIONS: [],
         DATA_BATTERY_SETTINGS: {},
+        DATA_BATTERY_SETTINGS_FETCHED_AT: {},
         DATA_BATTERY_STATUS_HISTORY: {},
         DATA_BATTERY_STEERING_STATES: {},
         DATA_ENODE_VEHICLES: None,
@@ -4612,6 +4622,12 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
             result[DATA_BATTERY_DETAILS] = data_smart_battery_details
             result[DATA_BATTERY_SESSIONS] = data_smart_battery_sessions
             result[DATA_BATTERY_SETTINGS] = data_smart_battery_settings
+            result[DATA_BATTERY_SETTINGS_FETCHED_AT] = {
+                battery_id: self._battery_settings_fetched_at[battery_id]
+                for battery_id in positions
+                if battery_id in self._battery_settings_fetched_at
+                and battery_id in data_smart_battery_settings
+            }
             (
                 result[DATA_BATTERY_STEERING_STATES],
                 result[DATA_BATTERY_STATUS_HISTORY],
@@ -5159,6 +5175,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             self._month_insights_period = period
         elif previous_insights is not None:
             result[DATA_MONTH_INSIGHTS] = previous_insights
+            result[DATA_MONTH_INSIGHTS_RETAINED] = True
             result[DATA_MONTH_INSIGHTS_PERIOD] = period
             result[DATA_MONTH_INSIGHTS_FETCHED_AT] = self.data.get(
                 DATA_MONTH_INSIGHTS_FETCHED_AT

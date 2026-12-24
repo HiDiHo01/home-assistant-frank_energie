@@ -8,18 +8,19 @@ The integration uses separate coordinators for prices, settings, statistics, inv
 
 The statistics coordinator fetches authenticated `MonthInsights` for the
 selected delivery site and the current Amsterdam calendar month. When the
-selected-site contract segments are known, the existing Costs device exposes
-seven electricity and/or seven gas sensors. All use the same cached response.
-The source ID must end in the requested `|YYYY-MM` suffix; the opaque prefix
-is never exposed in entity attributes or logs. Retained values are isolated
-by config entry, site, and month and preserve their original retrieval time.
+selected-site contract segments are known, the Costs device shares this
+single response between one fixed-cost sensor, seven gas sensors for gas
+contracts and fourteen import and export sensors for electricity contracts.
+The source ID must end in the requested `|YYYY-MM` suffix. Its opaque prefix
+stays out of entity attributes and logs. A failed read can retain values
+only for the same entry, site and month. The coordinator marks this with
+`is_retained` and keeps the original `source_updated_at`.
 
-**Draft limitation:** `python-frank-energie==2026.11.13` synthesizes `0.0`
-for null/missing numeric values and fails to parse missing meter-reading dates.
-Until upstream parsing preserves null-versus-zero, zero amounts are unavailable
-rather than displayed as verified values. This deliberately leaves valid zeros
-unavailable and requires an SDK fix before this feature is merge-ready.
-The existing MonthSummary and invoice sensors remain unchanged.
+The pinned SDK preserves zero, signed values, absent comparison blocks and
+missing meter dates. Use each comparison's own unit. The monthly forecast
+`expectedCostsFeedIn` and the comparison `feedInDifference.expectedCosts`
+have separate histories. The new sensors are snapshots without cumulative
+statistics. See [monthly feed-in and fixed costs](entities.md#monthly-feed-in-and-fixed-costs).
 
 ## Seasonal usage history
 

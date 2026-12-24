@@ -146,7 +146,27 @@ As with the modes, the strategies you can select differ per battery. The
 strategy select is available while the battery is in Trading or Imbalance
 Trading mode.
 
-These strategies influence how the battery participates in energy optimization and trading programs.
+### Strategy estimates and deadlines
+
+Open the strategy select on the battery to see the estimated number of
+cycles per day (`expected_cycles_per_day`). The integration matches the
+active strategy code to the options Frank offers for that battery.
+The estimate can be zero. It disappears when the option is missing,
+ambiguous or invalid. A pending strategy has no effect on this value
+until it becomes active.
+
+| Attribute | How to use it |
+| --- | --- |
+| `request_update_before` | Check the deadline for requesting a change. Mode and strategy can have different deadlines. |
+| `locked_for_updates_till` | Check when the battery-wide lock ends. Both selects use the same time. |
+| `change_request_effective_date` | See when a change requested now would take effect. |
+| `upcoming_change_effective_date` | See when an already requested change will take effect. |
+
+The first two attributes disappear when their timestamps pass. Both also
+expire with the cycle estimate 30 minutes after the last successful settings
+read. Expiry runs locally, including during a delay between polls. The
+existing options and pending-change attributes follow the usual refresh
+schedule. See the [dashboard example](entities.md#monthly-feed-in-and-fixed-costs).
 
 ## Self-Consumption Threshold
 

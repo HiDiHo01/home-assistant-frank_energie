@@ -144,20 +144,204 @@
       "battery_period_length": {
         "name": "Periodelengte"
       },
-      "month_insights_electricity_expected_costs": {"name":"Verwachte elektriciteitskosten (MonthInsights)"},
-      "month_insights_electricity_actual_usage": {"name":"Werkelijk elektriciteitsverbruik (MonthInsights)"},
-      "month_insights_electricity_actual_average_unit_price": {"name":"Gemiddelde werkelijke elektriciteitsprijs (MonthInsights)"},
-      "month_insights_electricity_actual_costs": {"name":"Werkelijke elektriciteitskosten (MonthInsights)"},
-      "month_insights_electricity_expected_usage": {"name":"Verwacht elektriciteitsverbruik (MonthInsights)"},
-      "month_insights_electricity_expected_average_unit_price": {"name":"Gemiddelde verwachte elektriciteitsprijs (MonthInsights)"},
-      "month_insights_electricity_expected_costs_comparison": {"name":"Verwachte elektriciteitskosten vergelijking (MonthInsights)"},
-      "month_insights_gas_expected_costs": {"name":"Verwachte gaskosten (MonthInsights)"},
-      "month_insights_gas_actual_usage": {"name":"Werkelijk gasverbruik (MonthInsights)"},
-      "month_insights_gas_actual_average_unit_price": {"name":"Gemiddelde werkelijke gasprijs (MonthInsights)"},
-      "month_insights_gas_actual_costs": {"name":"Werkelijke gaskosten (MonthInsights)"},
-      "month_insights_gas_expected_usage": {"name":"Verwacht gasverbruik (MonthInsights)"},
-      "month_insights_gas_expected_average_unit_price": {"name":"Gemiddelde verwachte gasprijs (MonthInsights)"},
-      "month_insights_gas_expected_costs_comparison": {"name":"Verwachte gaskosten vergelijking (MonthInsights)"},
+      "month_insights_electricity_expected_costs": {
+        "name": "Verwachte elektriciteitskosten (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_actual_usage": {
+        "name": "Werkelijk elektriciteitsverbruik (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_actual_average_unit_price": {
+        "name": "Gemiddelde werkelijke elektriciteitsprijs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_actual_costs": {
+        "name": "Werkelijke elektriciteitskosten (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_expected_usage": {
+        "name": "Verwacht elektriciteitsverbruik (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_expected_average_unit_price": {
+        "name": "Gemiddelde verwachte elektriciteitsprijs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_electricity_expected_costs_comparison": {
+        "name": "Verwachte elektriciteitskosten vergelijking (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_expected_costs": {
+        "name": "Verwachte gaskosten (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_actual_usage": {
+        "name": "Werkelijk gasverbruik (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_actual_average_unit_price": {
+        "name": "Gemiddelde werkelijke gasprijs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_actual_costs": {
+        "name": "Werkelijke gaskosten (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_expected_usage": {
+        "name": "Verwacht gasverbruik (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_expected_average_unit_price": {
+        "name": "Gemiddelde verwachte gasprijs (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_gas_expected_costs_comparison": {
+        "name": "Verwachte gaskosten vergelijking (MonthInsights)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_fixed_expected_costs": {
+        "name": "Verwachte vaste kosten deze maand",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs": {
+        "name": "Verwacht terugleverbedrag deze maand",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_actual_usage": {
+        "name": "Werkelijke teruglevering deze maand",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_actual_average_unit_price": {
+        "name": "Gemiddelde werkelijke terugleverprijs deze maand",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_actual_costs": {
+        "name": "Werkelijk terugleverbedrag (vergelijking)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_expected_usage": {
+        "name": "Verwachte teruglevering (vergelijking)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_expected_average_unit_price": {
+        "name": "Gemiddelde verwachte terugleverprijs (vergelijking)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
+      "month_insights_feed_in_expected_costs_comparison": {
+        "name": "Verwacht terugleverbedrag (vergelijking)",
+        "state_attributes": {
+          "period": {"name": "Maand"},
+          "last_meter_reading_date": {"name": "Laatste meteropname"},
+          "source_updated_at": {"name": "Opgehaald op"},
+          "is_retained": {"name": "Vorige waarde behouden na mislukte verversing", "state": {"true": "Ja", "false": "Nee"}}
+        }
+      },
       "smart_hvac_device_count": {
         "name": "Gekoppelde apparaten"
       },
@@ -1446,6 +1630,12 @@
           "unknown": "Unknown"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Wijziging aanvragen vóór"
+          },
+          "locked_for_updates_till": {
+            "name": "Wijzigingen geblokkeerd tot"
+          },
           "change_request_effective_date": {
             "name": "Aangevraagde wijziging ingangsdatum"
           },
@@ -1482,6 +1672,15 @@
           "unknown": "Unknown"
         },
         "state_attributes": {
+          "request_update_before": {
+            "name": "Wijziging aanvragen vóór"
+          },
+          "locked_for_updates_till": {
+            "name": "Wijzigingen geblokkeerd tot"
+          },
+          "expected_cycles_per_day": {
+            "name": "Geschat aantal cycli per dag"
+          },
           "change_request_effective_date": {
             "name": "Aangevraagde wijziging ingangsdatum"
           },

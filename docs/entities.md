@@ -234,6 +234,63 @@ Cost entities may include:
 - Previous year costs
 - Forecast costs
 
+#### Monthly feed-in and fixed costs
+
+Open **Frank Energie - Costs** after signing in. The **Expected fixed costs
+this month** sensor works for a gas-only site, too. An electricity contract
+adds seven feed-in sensors. Smart Feed-In enrollment is optional.
+All eight values come from the existing request for the current calendar
+month in Amsterdam. Changing the Insight period leaves them unchanged.
+
+| What you can compare | Actual | Expected | Unit |
+| --- | --- | --- | --- |
+| Electricity fed into the grid | Exported volume | Estimated volume | kWh |
+| Average feed-in price | Price for actual export | Estimated price | €/kWh |
+| Feed-in amount in the comparison | Actual amount | Comparison estimate | € |
+| Feed-in amount for the whole month | — | Monthly estimate | € |
+
+Compare **Actual feed-in amount (comparison)** with **Expected feed-in
+amount (comparison)**. The separate monthly estimate covers the entire
+month. Keep the two estimates separate. Frank can report negative volumes
+and amounts. A zero is a reported value. A missing comparison leaves its
+six fields unavailable even when the monthly estimate is zero. An absent
+or unrecognized export unit affects only the volumes and unit prices.
+
+The attributes show the month (`period`), most recent meter reading
+(`last_meter_reading_date`, when supplied) and retrieval time
+(`source_updated_at`). If the latest read failed, `is_retained` indicates
+that you are seeing the previous response for this site and month.
+The meter date can precede today. A date-only reading gives no precise
+time of day. Use the invoice for final settlement.
+
+This dashboard example compares the two amounts and shows the separate
+monthly estimates. Replace the sample IDs with your own from **Settings →
+Devices & services → Entities**. Omit the battery row if you have no
+[trading strategy](smart_battery.md#strategy-estimates-and-deadlines).
+
+```yaml
+type: entities
+title: This month
+show_header_toggle: false
+entities:
+  - entity: sensor.frank_energie_costs_actual_feed_in_amount_comparison
+    name: Actual feed-in amount
+  - entity: sensor.frank_energie_costs_expected_feed_in_amount_comparison
+    name: Expected for comparison
+  - entity: sensor.frank_energie_costs_expected_feed_in_amount_this_month
+    name: Expected for the full month
+  - entity: sensor.frank_energie_costs_expected_fixed_costs_this_month
+  - type: attribute
+    entity: sensor.frank_energie_costs_actual_feed_in_amount_comparison
+    attribute: source_updated_at
+    name: Last successful refresh
+    format: datetime
+  - type: attribute
+    entity: select.sessy_a1b2c3d4_smart_battery_strategy
+    attribute: expected_cycles_per_day
+    name: Estimated cycles per day
+```
+
 ### Invoice Entities
 
 Invoice entities may include:
