@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import CURRENCY_EURO, UnitOfEnergy, UnitOfVolume
 from python_frank_energie.exceptions import RateLimitException
 from python_frank_energie.models import MonthInsights
@@ -147,9 +148,10 @@ def test_registration_has_unique_scoped_descriptions() -> None:
     ],
 )
 def test_export_preserves_provider_fields(
-    metric: str, amount: float, unit: str
+    metric: str, amount: float, unit: str, freezer: FrozenDateTimeFactory
 ) -> None:
     """Do not borrow import units, infer a sign or combine both expected amounts."""
+    freezer.move_to("2026-11-14T01:00:00Z")
     description = _description("feed_in", metric)
     assert _sensor_energy_contract(description) == "ELECTRICITY"
     assert not description.is_feed_in
@@ -398,8 +400,11 @@ def test_dynamic_units(commodity: str, unit: str, expected: str) -> None:
         assert sensor.native_unit_of_measurement == expected_unit
 
 
-def test_month_attributes_do_not_leak_source_identifier() -> None:
+def test_month_attributes_do_not_leak_source_identifier(
+    freezer: FrozenDateTimeFactory,
+) -> None:
     """Date-only estimates may still have period and original retrieval time."""
+    freezer.move_to("2026-11-14T01:00:00Z")
     desc = _description("gas", "expected_costs")
     data = {
         const.DATA_MONTH_INSIGHTS: SimpleNamespace(lastMeterReadingDate=None),
@@ -617,8 +622,11 @@ async def test_month_insights_fetch_uses_current_local_month_at_year_boundaries(
     assert result[const.DATA_MONTH_INSIGHTS]._id == f"synthetic|{expected_month}"
 
 
-def test_store_month_insights_saves_fresh_value_and_timestamp() -> None:
+def test_store_month_insights_saves_fresh_value_and_timestamp(
+    freezer: FrozenDateTimeFactory,
+) -> None:
     """Store a successful MonthInsights response with its cache metadata."""
+    freezer.move_to("2026-11-14T01:00:00Z")
     coordinator = MagicMock()
     coordinator.site_reference = "synthetic"
     coordinator.data = {}
@@ -641,8 +649,11 @@ def test_store_month_insights_saves_fresh_value_and_timestamp() -> None:
     assert coordinator._month_insights_period == "2026-11"
 
 
-def test_store_month_insights_retains_same_site_month_and_original_timestamp() -> None:
+def test_store_month_insights_retains_same_site_month_and_original_timestamp(
+    freezer: FrozenDateTimeFactory,
+) -> None:
     """Keep cached insights and their original timestamp after an empty read."""
+    freezer.move_to("2026-11-20T01:00:00Z")
     insights = _insights()
     fetched_at = datetime(2026, 11, 19, 12, tzinfo=UTC)
     coordinator = MagicMock()
@@ -681,8 +692,10 @@ def test_store_month_insights_rejects_changed_site_or_month(
     selected_site_reference: str,
     cached_site_reference: str,
     cached_period: str,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Do not reuse a cache entry after its site or month no longer matches."""
+    freezer.move_to("2026-11-20T01:00:00Z")
     coordinator = MagicMock()
     coordinator.site_reference = "synthetic"
     coordinator.data = {const.DATA_MONTH_INSIGHTS: _insights()}
@@ -696,3 +709,38 @@ def test_store_month_insights_rejects_changed_site_or_month(
     coordinator._store_month_insights(result, None, "2026-11", selected_site_reference)
 
     assert const.DATA_MONTH_INSIGHTS not in result
+
+
+@pytest.mark.parametrize("fresh", [True, False], ids=["delayed-response", "timeout"])
+@pytest.mark.parametrize(
+    ("before", "after", "period"),
+    [
+        ("2026-07-31T21:59:59Z", "2026-07-31T22:00:00Z", "2026-07"),
+        ("2026-12-31T22:59:59Z", "2026-12-31T23:00:00Z", "2026-12"),
+    ],
+)
+def test_month_ends_before_publication(
+    freezer: FrozenDateTimeFactory, before: str, after: str, period: str, fresh: bool
+) -> None:
+    """Reject an expired request and its fallback even before the next timer tick."""
+    freezer.move_to(before)
+    coordinator = MagicMock()
+    coordinator.site_reference = "synthetic"
+    coordinator.data = {}
+    insights = _insights(period=period)
+    store = FrankEnergieStatisticsCoordinator._store_month_insights.__get__(coordinator)
+    store(coordinator.data, insights, period, "synthetic")
+    sensor = FrankEnergieSensor(
+        coordinator, _description("feed_in", "actual_usage"), MagicMock()
+    )
+    assert sensor.native_value == -20.0
+    freezer.move_to(after)
+    result = coordinator_module._empty_data()
+    store(result, insights if fresh else None, period, "synthetic")
+    assert result[const.DATA_MONTH_INSIGHTS] is None
+    assert result[const.DATA_MONTH_INSIGHTS_FETCHED_AT] is None
+    assert result[const.DATA_MONTH_INSIGHTS_PERIOD] is None
+    assert not result[const.DATA_MONTH_INSIGHTS_RETAINED]
+    assert not sensor.available
+    assert sensor.native_unit_of_measurement is None
+    assert sensor.extra_state_attributes == {}

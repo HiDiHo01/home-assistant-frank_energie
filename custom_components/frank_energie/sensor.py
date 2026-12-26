@@ -50,6 +50,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 from python_frank_energie.models import (
     EnodeCharger,
+    MonthInsights,
     Price,
     PriceData,
     SmartBattery,
@@ -1778,9 +1779,19 @@ _MONTH_DIFFERENCE_FIELDS: Final = {
 }
 
 
+def _current_month_insights(data: FrankEnergieData) -> MonthInsights | None:
+    """Reject expired snapshots even before the local midnight callback runs."""
+    period = data.get(DATA_MONTH_INSIGHTS_PERIOD)
+    if period is not None and period != datetime.now(
+        ZoneInfo(TIMEZONE_AMSTERDAM)
+    ).strftime("%Y-%m"):
+        return None
+    return data.get(DATA_MONTH_INSIGHTS)
+
+
 def _month_insights_unit(data: FrankEnergieData, commodity: str) -> str | None:
     """Accept only verified units returned by the corresponding Difference."""
-    insights = data.get(DATA_MONTH_INSIGHTS)
+    insights = _current_month_insights(data)
     if insights is None or (commodity == "gas" and insights.gasExcluded):
         return None
     difference = getattr(insights, _MONTH_DIFFERENCE_FIELDS[commodity], None)
@@ -1799,7 +1810,7 @@ def _month_insights_value(
     data: FrankEnergieData, *, commodity: str, field_name: str, kind: str
 ) -> float | None:
     """Return a finite MonthInsights value while keeping missing fields unknown."""
-    insights = data.get(DATA_MONTH_INSIGHTS)
+    insights = _current_month_insights(data)
     if insights is None or (commodity == "gas" and insights.gasExcluded):
         return None
     if field_name == "component":
@@ -1814,7 +1825,7 @@ def _month_insights_value(
 
 def _month_insights_attributes(data: FrankEnergieData) -> dict[str, object]:
     """Expose validated month, provider cutoff and original retrieval time."""
-    insights = data.get(DATA_MONTH_INSIGHTS)
+    insights = _current_month_insights(data)
     if insights is None:
         return {}
     attributes: dict[str, object] = {

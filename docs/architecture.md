@@ -15,6 +15,10 @@ The source ID must end in the requested `|YYYY-MM` suffix. Its opaque prefix
 stays out of entity attributes and logs. A failed read can retain values
 only for the same entry, site and month. The coordinator marks this with
 `is_retained` and keeps the original `source_updated_at`.
+At Amsterdam month rollover, the existing midnight callback clears the old
+comparison and forecasts without requesting data. The coordinator checks the
+month again when a poll finishes. The sensors also reject expired snapshots
+while the midnight callback is pending.
 
 The pinned SDK preserves zero, signed values, absent comparison blocks and
 missing meter dates. Use each comparison's own unit. The monthly forecast
