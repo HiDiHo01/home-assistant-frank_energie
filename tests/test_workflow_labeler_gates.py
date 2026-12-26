@@ -68,39 +68,75 @@ def _matches_event(condition: str, event_context: dict[str, str]) -> bool:
     return all(comparisons)
 
 
-def _run_github_script(
-    script: str,
-    payload_kind: str = "pull_request",
+def _run_labeler(
+    *,
+    issue: bool = False,
     title: str = "",
-    live_pr_state: str = "open",
+    initial_state: str = "open",
+    live_state: str = "open",
+    changes: int = 42,
+    previous: tuple[str, ...] = (),
+    run_override: dict[str, object] | None = None,
+    live_sha: str = "tested",
 ) -> dict[str, object]:
-    """Execute an actual workflow script offline with recorded GitHub API calls."""
-    context = {
-        "payload": {payload_kind: {"title": title, "number": 357, "state": "open"}},
-        "repo": {"owner": "example", "repo": "integration"},
-        "issue": {"number": 357},
+    """Run both scripts against GitHub responses before and after file sync."""
+    resolve = _named_step(
+        "label.yml", "labeler", "Check current PR state before file labels"
+    )
+    apply = _named_step("label.yml", "labeler", "Apply labels")
+    final = _named_step("label.yml", "labeler", "Label by title and size")
+    run = {
+        "display_title": "Label PR 357",
+        "head_repository": {"id": 42},
+        "head_branch": "patch",
+        "head_sha": "tested",
+        "pull_requests": [],
+        **(run_override or {}),
     }
+    item = {
+        "number": 357,
+        "title": title,
+        "state": initial_state,
+        "head": {"repo": {"id": 42}, "ref": "patch", "sha": "tested"},
+        "additions": changes - 1,
+        "deletions": 1,
+        "labels": [{"name": name} for name in previous],
+    }
+    payload = {"issue": item} if issue else {"workflow_run": run}
+    event = {"github.event_name": "issues" if issue else "workflow_run"}
+    should_resolve = _matches_event(str(resolve["if"]), event)
     program = f"""
-const context = {json.dumps(context)};
-const calls = {{ labels: [], pulls: [] }};
-const github = {{
-  rest: {{
-    issues: {{
-      addLabels: async (parameters) => {{ calls.labels.push(parameters); }},
-    }},
-    pulls: {{
-      get: async (parameters) => {{
-        calls.pulls.push(parameters);
-        return {{ data: {{ state: {json.dumps(live_pr_state)} }} }};
-      }},
-    }},
-  }},
+const item = {json.dumps(item)};
+const context = {{
+  payload: {json.dumps(payload)},
+  repo: {{ owner: "example", repo: "integration" }},
 }};
-async function runWorkflowScript() {{
-{script}
+const calls = {{ labels: [], pulls: [], removed: [], comments: [] }};
+const core = {{ setOutput: (key, value) => calls[key] = value }};
+const github = {{ rest: {{
+  issues: {{
+    addLabels: async params => calls.labels.push(params),
+    removeLabel: async params => calls.removed.push(params.name),
+    createComment: async params => calls.comments.push(params.issue_number),
+  }},
+  pulls: {{ get: async params => {{
+    calls.pulls.push(params);
+    return {{ data: item }};
+  }} }},
+}} }};
+async function resolveTarget() {{
+{_step_script(resolve)}
 }}
-const result = await runWorkflowScript();
-process.stdout.write(JSON.stringify({{ result, calls }}));
+async function labelItem() {{
+{_step_script(final)}
+}}
+calls.open = {json.dumps(should_resolve)} && await resolveTarget();
+process.env.PR_NUMBER = String(calls.number ?? "");
+process.env.WAS_OPEN = String(calls.open);
+item.state = {json.dumps(live_state)};
+item.head.sha = {json.dumps(live_sha)};
+await labelItem();
+process.stdout.write(JSON.stringify(calls));
 """
     execution = subprocess.run(
         ["node", "--input-type=module"],
@@ -112,7 +148,8 @@ process.stdout.write(JSON.stringify({{ result, calls }}));
     )
     assert execution.returncode == 0, execution.stderr
     output = json.loads(execution.stdout)
-    assert isinstance(output, dict)
+    event[f"steps.{resolve['id']}.outputs.result"] = json.dumps(output["open"])
+    output["files"] = _matches_event(str(apply["if"]), event)
     return output
 
 
@@ -127,11 +164,22 @@ def test_issue_title_labeling_is_still_enabled() -> None:
     issue_types = issue_events["types"]
     assert isinstance(issue_types, list)
     assert {"opened", "edited"}.issubset(issue_types)
-    title_step = _named_step("label.yml", "labeler", "Label by title")
-    assert "if" not in title_step
+    resolve, apply, final = _workflow_steps("label.yml", "labeler")[-3:]
+    assert resolve["id"] == "target"
+    assert apply["name"] == "Apply labels"
+    assert apply["with"] == {
+        "pr-number": "${{ steps.target.outputs.number }}",
+        "configuration-path": ".github/labeler.yml",
+        "sync-labels": True,
+    }
+    assert "if" not in final
+    assert final["env"] == {
+        "PR_NUMBER": "${{ steps.target.outputs.number }}",
+        "WAS_OPEN": "${{ steps.target.outputs.result }}",
+    }
 
 
-@pytest.mark.parametrize("payload_kind", ("issue", "pull_request"))
+@pytest.mark.parametrize("payload_kind", ("issue", "closed-pr"))
 @pytest.mark.parametrize(
     ("title", "expected_labels"),
     (
@@ -159,12 +207,17 @@ def test_title_script_invokes_label_api(
     payload_kind: str, title: str, expected_labels: list[str]
 ) -> None:
     """Check actual label API calls, including titles containing code-like text."""
-    title_step = _named_step("label.yml", "labeler", "Label by title")
-    output = _run_github_script(
-        _step_script(title_step), payload_kind=payload_kind, title=title
+    calls = _run_labeler(
+        issue=payload_kind == "issue",
+        title=title,
+        initial_state="closed",
+        live_state="closed",
     )
-    calls = output["calls"]
-    assert isinstance(calls, dict)
+    assert calls["files"] is False
+    assert calls["removed"] == []
+    assert calls["comments"] == []
+    if payload_kind == "issue":
+        assert calls["pulls"] == []
     expected_calls = []
     if expected_labels:
         expected_calls.append(
@@ -176,127 +229,94 @@ def test_title_script_invokes_label_api(
             }
         )
     assert calls["labels"] == expected_calls
-    assert calls["pulls"] == []
 
 
 @pytest.mark.parametrize(
-    ("step_name", "state_step_name"),
+    "override",
     (
-        ("Apply labels", "Check current PR state before file labels"),
-        ("Size label", "Check current PR state before size labels"),
+        {"display_title": "Label PR 0"},
+        {"display_title": "Label PR 357; exit 1"},
+        {"head_repository": None},
+        {"head_repository": {"id": 77}},
+        {"head_branch": "other"},
+        {"head_sha": "stale"},
     ),
 )
-@pytest.mark.parametrize(
-    ("event_name", "pr_state", "event_action", "expected"),
-    (
-        ("issues", "", "opened", False),
-        ("issues", "", "edited", False),
-        ("pull_request_target", "open", "opened", True),
-        ("pull_request_target", "open", "edited", True),
-        ("pull_request_target", "open", "synchronize", True),
-        ("pull_request_target", "open", "reopened", True),
-        ("pull_request_target", "closed", "closed", False),
-        ("pull_request_target", "closed", "edited", False),
-    ),
-)
-def test_pr_only_actions_skip_issue_and_closed_pr_events(
-    step_name: str,
-    state_step_name: str,
-    event_name: str,
-    pr_state: str,
-    event_action: str,
-    expected: bool,
+def test_invalid_or_unrelated_run_cannot_label_a_pr(
+    override: dict[str, object],
 ) -> None:
-    """Only run PR actions after an eligible event and a fresh open-state check."""
-    state_step = _named_step("label.yml", "labeler", state_step_name)
-    label_step = _named_step("label.yml", "labeler", step_name)
-    event_context = {
-        "github.event_name": event_name,
-        "github.event.pull_request.state": pr_state,
-        "github.event.action": event_action,
-    }
-    state_condition = state_step["if"]
-    label_condition = label_step["if"]
-    assert isinstance(state_condition, str)
-    assert isinstance(label_condition, str)
-    if _matches_event(state_condition, event_context):
-        output = _run_github_script(_step_script(state_step), live_pr_state=pr_state)
-        event_context[f"steps.{state_step['id']}.outputs.result"] = json.dumps(
-            output["result"]
-        )
-    assert _matches_event(label_condition, event_context) is expected
+    """The untrusted run name must match the live repository, ref and SHA."""
+    calls = _run_labeler(title="fix", run_override=override)
+    assert calls["files"] is False
+    assert calls["labels"] == []
+    assert "number" not in calls
 
 
-@pytest.mark.parametrize(
-    ("step_name", "state_step_name"),
-    (
-        ("Apply labels", "Check current PR state before file labels"),
-        ("Size label", "Check current PR state before size labels"),
-    ),
-)
-def test_live_state_rejects_pr_closed_after_open_event(
-    step_name: str, state_step_name: str
+@pytest.mark.parametrize("live_state,live_sha", [("closed", "tested"), ("open", "new")])
+def test_pr_changed_between_labelers_is_checked_again(
+    live_state: str, live_sha: str
 ) -> None:
-    """Ignore a stale open payload when the current GitHub state is closed."""
-    steps = _workflow_steps("label.yml", "labeler")
-    state_step = _named_step("label.yml", "labeler", state_step_name)
-    label_step = _named_step("label.yml", "labeler", step_name)
-    assert steps.index(state_step) + 1 == steps.index(label_step)
-    output = _run_github_script(_step_script(state_step), live_pr_state="closed")
-    assert output["result"] is False
-    assert output["calls"] == {
-        "labels": [],
-        "pulls": [{"owner": "example", "repo": "integration", "pull_number": 357}],
-    }
-    condition = label_step["if"]
-    assert isinstance(condition, str)
-    event_context = {
-        "github.event_name": "pull_request_target",
-        "github.event.pull_request.state": "open",
-        f"steps.{state_step['id']}.outputs.result": "false",
-    }
-    assert not _matches_event(condition, event_context)
-
-
-def test_pr_closed_between_labelers_is_checked_again() -> None:
-    """Refresh state again before size labeling after file labeling was allowed."""
-    file_state = _named_step(
-        "label.yml", "labeler", "Check current PR state before file labels"
+    """A later close or push must stop size labeling after file labeling."""
+    calls = _run_labeler(live_state=live_state, live_sha=live_sha, previous=("size/m",))
+    assert calls["files"] is True
+    assert (
+        calls["pulls"]
+        == [{"owner": "example", "repo": "integration", "pull_number": 357}] * 2
     )
-    size_state = _named_step(
-        "label.yml", "labeler", "Check current PR state before size labels"
-    )
-    file_output = _run_github_script(_step_script(file_state), live_pr_state="open")
-    size_output = _run_github_script(_step_script(size_state), live_pr_state="closed")
-    assert file_output["result"] is True
-    assert size_output["result"] is False
+    assert calls["labels"] == []
+    assert calls["removed"] == []
 
 
 @pytest.mark.parametrize(
-    ("pr_state", "event_action", "expected"),
-    (
-        ("", "edited", True),
-        ("open", "opened", True),
-        ("open", "edited", True),
-        ("open", "synchronize", True),
-        ("closed", "closed", False),
-        ("closed", "edited", False),
-    ),
+    ("changes", "size"),
+    [
+        (9, "xs"),
+        (10, "s"),
+        (49, "s"),
+        (50, "m"),
+        (199, "m"),
+        (200, "l"),
+        (499, "l"),
+        (500, "xl"),
+    ],
 )
-def test_closed_pr_events_preserve_active_labeling_run(
-    pr_state: str, event_action: str, expected: bool
+def test_size_labels_use_both_counts_and_keep_other_labels(
+    changes: int, size: str
 ) -> None:
-    """Preserve active runs for both close and edited-closed PR events."""
+    """Use strict cutoffs, remove only stale sizes and retain title labels."""
+    calls = _run_labeler(title="fix", changes=changes, previous=("size/m", "other"))
+    assert calls["files"] is True
+    assert calls["number"] == 357
+    assert calls["labels"] == [
+        {
+            "owner": "example",
+            "repo": "integration",
+            "issue_number": 357,
+            "labels": ["fixed", f"size/{size}"],
+        }
+    ]
+    assert calls["removed"] == ([] if size == "m" else ["size/m"])
+    assert calls["comments"] == ([357] if size == "xl" else [])
+
+
+def test_xl_warning_is_not_repeated() -> None:
+    """Repeated PR updates must not post duplicate size warnings."""
+    calls = _run_labeler(changes=525, previous=("size/xl",))
+    assert calls["comments"] == []
+
+
+@pytest.mark.parametrize(
+    "event_name,expected", [("issues", True), ("workflow_run", False)]
+)
+def test_pr_close_cannot_cancel_active_labeling(
+    event_name: str, expected: bool
+) -> None:
+    """Serialize PR updates including closure and edits to closed PRs."""
     concurrency = _load_workflow("label.yml")["concurrency"]
     assert isinstance(concurrency, dict)
-    condition = concurrency["cancel-in-progress"]
-    assert isinstance(condition, str)
+    condition = str(concurrency["cancel-in-progress"])
     expression = condition.removeprefix("${{").removesuffix("}}").strip()
-    event_context = {
-        "github.event.pull_request.state": pr_state,
-        "github.event.action": event_action,
-    }
-    assert _matches_event(expression, event_context) is expected
+    assert _matches_event(expression, {"github.event_name": event_name}) is expected
 
 
 def test_ruff_cancels_superseded_commits_for_the_same_pr() -> None:

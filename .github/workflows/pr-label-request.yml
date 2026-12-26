@@ -1,0 +1,22 @@
+name: PR label request
+run-name: Label PR ${{ github.event.number }}
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, closed]
+
+# The default-branch labeler reads GitHub's run metadata only.
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: api.github.com:443
+      - name: Check PR identity
+        run: jq -e '.number > 0 and .number == .pull_request.number' "$GITHUB_EVENT_PATH" > /dev/null
