@@ -4298,12 +4298,22 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
         return success
 
     def invalidate_battery_settings(self, battery_id: str) -> None:
-        """Refetch a battery's settings on the next refresh, e.g. after a change."""
+        """Withdraw stale estimates immediately and refetch settings next poll."""
         self._battery_settings_fetched_at.pop(battery_id, None)
         self._battery_settings_retry_after.pop(battery_id, None)
         self._battery_settings_generation[battery_id] = (
             self._battery_settings_generation.get(battery_id, 0) + 1
         )
+        # A debounced refresh or the maintenance window can keep the published
+        # snapshot alive. Invalidate only the changed battery's freshness.
+        published = self.data.get(DATA_BATTERY_SETTINGS_FETCHED_AT)
+        if published and battery_id in published:
+            timestamps = published.copy()
+            del timestamps[battery_id]
+            updated = self.data.copy()
+            updated[DATA_BATTERY_SETTINGS_FETCHED_AT] = timestamps
+            self.data = updated
+            self.async_update_listeners()
 
     def _battery_settings_are_fresh(self, battery_id: str, now: datetime) -> bool:
         """Skip requests while settings are fresh or a retry cooldown is active."""

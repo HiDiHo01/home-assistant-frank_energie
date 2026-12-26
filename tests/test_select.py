@@ -41,6 +41,8 @@ from custom_components.frank_energie.const import (
 )
 from custom_components.frank_energie.coordinator import (
     BATTERY_SETTINGS_REFRESH_INTERVAL,
+    FrankEnergieBatteryCoordinator,
+    FrankEnergieSettingsCoordinator,
 )
 from custom_components.frank_energie.select import (
     SELECT_DESCRIPTIONS,
@@ -595,6 +597,85 @@ def _strategy_insights(cycles: float) -> SmartBatteryAdjustableSettings:
             },
         }
     )
+
+
+async def test_battery_change_during_maintenance_invalidates_only_its_insights(
+    hass: HomeAssistant,
+    config_entry_with_site: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Notify both controls immediately even when a refresh reuses the old data."""
+    freezer.move_to("2026-11-05T00:02:00Z")
+    fetched = datetime(2026, 11, 4, 23, 58, tzinfo=UTC)
+    entry = config_entry_with_site
+    api = AsyncMock()
+    api.smart_battery_update_settings.side_effect = [False, True]
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    coordinator = FrankEnergieBatteryCoordinator(hass, entry, api, settings)
+    ids = ("first", "second")
+    coordinator.data[DATA_BATTERY_DETAILS] = [
+        _details(SmartBatteryMode.IMBALANCE_TRADING, battery_id=item) for item in ids
+    ]
+    coordinator.data[DATA_BATTERY_SETTINGS] = {
+        "first": _strategy_insights(1.75),
+        "second": _strategy_insights(0.5),
+    }
+    coordinator.data[DATA_BATTERY_SETTINGS_FETCHED_AT] = dict.fromkeys(ids, fetched)
+    coordinator._battery_settings_fetched_at = dict.fromkeys(ids, fetched)
+    assert await async_setup_component(hass, SELECT_DOMAIN, {})
+    platform = MockEntityPlatform(hass, domain=SELECT_DOMAIN, platform_name=DOMAIN)
+    platform.config_entry = entry
+    strategy = _select(
+        FrankEnergieBatteryStrategySelect,
+        coordinator,
+        entry,
+        "battery_strategy",
+        "first",
+    )
+    mode = _select(
+        FrankEnergieBatteryModeSelect, coordinator, entry, "battery_mode", "first"
+    )
+    other = _select(
+        FrankEnergieBatteryStrategySelect,
+        coordinator,
+        entry,
+        "battery_strategy",
+        "second",
+    )
+    await platform.async_add_entities([strategy, mode, other])
+    try:
+        # Prime the real refresh debounce while maintenance returns cached data.
+        await coordinator.async_request_refresh()
+        previous = coordinator.data
+        original = hass.states.get(strategy.entity_id).attributes
+        assert original["expected_cycles_per_day"] == 1.75
+        assert "request_update_before" in hass.states.get(mode.entity_id).attributes
+        with pytest.raises(HomeAssistantError):
+            await strategy.async_select_option("balanced")
+        assert hass.states.get(strategy.entity_id).attributes == original
+        await strategy.async_select_option("balanced")
+        changed = hass.states.get(strategy.entity_id).attributes
+        assert "expected_cycles_per_day" not in changed
+        assert "request_update_before" not in changed
+        assert "locked_for_updates_till" not in changed
+        assert "request_update_before" not in hass.states.get(mode.entity_id).attributes
+        assert changed["upcoming_change"] == "conservative"
+        assert changed["options"] == original["options"]
+        assert (
+            hass.states.get(other.entity_id).attributes["expected_cycles_per_day"]
+            == 0.5
+        )
+        assert coordinator.data[DATA_BATTERY_SETTINGS_FETCHED_AT] == {"second": fetched}
+        assert previous[DATA_BATTERY_SETTINGS_FETCHED_AT] == dict.fromkeys(ids, fetched)
+        api.smart_battery_update_settings.assert_awaited_with(
+            "first", {"imbalanceTradingStrategy": "BALANCED"}
+        )
+        api.smart_battery_settings.assert_not_awaited()
+        api.smart_batteries.assert_not_awaited()
+    finally:
+        await platform.async_reset()
+        await coordinator.async_shutdown()
+        await settings.async_shutdown()
 
 
 async def test_strategy_insights_expire_without_polling(
