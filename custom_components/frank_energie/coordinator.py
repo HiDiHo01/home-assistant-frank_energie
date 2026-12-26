@@ -5160,6 +5160,25 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             )
             return None
 
+    def expire_calendar_insights(self, now_local: datetime) -> None:
+        """Withdraw elapsed Amsterdam month data and notify rolling day sensors."""
+        cached_month = self.data.get(DATA_MONTH_INSIGHTS_PERIOD)
+        month_ended = cached_month is not None and cached_month != now_local.strftime(
+            "%Y-%m"
+        )
+        if month_ended:
+            updated = self.data.copy()
+            updated[DATA_MONTH_INSIGHTS] = None
+            updated[DATA_MONTH_INSIGHTS_PERIOD] = None
+            updated[DATA_MONTH_INSIGHTS_FETCHED_AT] = None
+            updated[DATA_MONTH_INSIGHTS_RETAINED] = False
+            self.data = updated
+            self._month_insights_site_reference = None
+            self._month_insights_period = None
+        cached_period = self.data.get(DATA_INSIGHT_PERIOD)
+        if month_ended or (cached_period and cached_period != self.insight_period):
+            self.async_update_listeners()
+
     def _store_month_insights(
         self,
         result: FrankEnergieData,
@@ -5168,7 +5187,12 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         selected_site_reference: str | None,
     ) -> None:
         """Retain only same-site, same-period insights and the original fetch time."""
-        if selected_site_reference != self.site_reference:
+        # A concurrent usage request can finish after the month rolls over.
+        published_at = datetime.now(UTC)
+        current_month = published_at.astimezone(ZoneInfo(TIMEZONE_AMSTERDAM)).strftime(
+            "%Y-%m"
+        )
+        if selected_site_reference != self.site_reference or period != current_month:
             return
         previous_insights = (
             self.data.get(DATA_MONTH_INSIGHTS)
@@ -5180,7 +5204,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
         if fetched_insights is not None:
             result[DATA_MONTH_INSIGHTS] = fetched_insights
             result[DATA_MONTH_INSIGHTS_PERIOD] = period
-            result[DATA_MONTH_INSIGHTS_FETCHED_AT] = datetime.now(UTC)
+            result[DATA_MONTH_INSIGHTS_FETCHED_AT] = published_at
             self._month_insights_site_reference = selected_site_reference
             self._month_insights_period = period
         elif previous_insights is not None:

@@ -31,9 +31,12 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.frank_energie.const import (
+    CONF_INSIGHT_PERIOD,
     DATA_DELIVERY_SITE,
     DATA_ELECTRICITY,
     DATA_GAS,
+    DATA_MONTH_INSIGHTS,
+    DATA_MONTH_INSIGHTS_PERIOD,
     DOMAIN,
     SERVICE_NAME_GAS_PRICES,
     SERVICE_NAME_PRICES,
@@ -156,6 +159,7 @@ async def test_monthly_costs_are_site_scoped(
         entry = MockConfigEntry(
             domain=DOMAIN,
             unique_id=site,
+            options={CONF_INSIGHT_PERIOD: "2026-12-29"},
             data={
                 "site_reference": site,
                 "access_token": "fixture",
@@ -225,12 +229,39 @@ async def test_monthly_costs_are_site_scoped(
         assert float(retained.state) == -2
         assert hass.states.get(gas_fixed).attributes["is_retained"] is False
         assert gas_api.month_insights.await_args_list == [call("test-site", "2026-12")]
-        freezer.move_to("2026-12-31T23:01:00Z")
-        await dual.runtime_data.statistics_coordinator.async_refresh()
+        midnight = datetime(2026, 12, 31, 23, tzinfo=UTC)
+        freezer.move_to(midnight)
+        async_fire_time_changed(hass, midnight)
+        await hass.async_block_till_done()
+        assert hass.states.get(export).state == STATE_UNAVAILABLE
+        assert hass.states.get(fixed_id).state == STATE_UNAVAILABLE
+        assert hass.states.get(gas_fixed).state == STATE_UNAVAILABLE
+        assert dual_api.month_insights.await_count == 3
+        statistics = dual.runtime_data.statistics_coordinator
+        assert statistics.data[DATA_MONTH_INSIGHTS] is None
+        assert statistics.data[DATA_MONTH_INSIGHTS_PERIOD] is None
+        assert statistics.insight_period == "2026-12-29"
+        await statistics.async_refresh()
         dual_api.month_insights.assert_awaited_with("other-site", "2027-01")
         assert hass.states.get(export).state == STATE_UNAVAILABLE
         assert hass.states.get(fixed_id).state == STATE_UNAVAILABLE
         assert gas_api.month_insights.await_args_list == [call("test-site", "2026-12")]
+        dual_api.month_insights.side_effect = None
+        dual_api.month_insights.return_value = MonthInsights.from_dict(
+            {
+                "data": {
+                    "monthInsights": {
+                        "_id": "other-site|2027-01",
+                        "expectedCostsFeedIn": -0.5,
+                    }
+                }
+            }
+        )
+        await statistics.async_refresh()
+        assert float(hass.states.get(export).state) == -0.5
+        assert hass.states.get(export).attributes["period"] == "2027-01"
+        assert hass.states.get(export).attributes["is_retained"] is False
+        assert hass.states.get(fixed_id).state == STATE_UNAVAILABLE
     finally:
         assert await hass.config_entries.async_unload(dual.entry_id)
         assert await hass.config_entries.async_unload(gas.entry_id)
