@@ -63,6 +63,7 @@ def test_labeler_rules_use_recognized_matchers() -> None:
     (
         ("translation", "custom_components/frank_energie/strings.json", True),
         ("translation", "custom_components/frank_energie/translations/nl.json", True),
+        ("diagnostics", "custom_components/frank_energie/diagnostics.py", True),
         ("tests", "tests/test_config_flow.py", True),
         ("tests", "custom_components/frank_energie/sensor.py", False),
         (

@@ -1,31 +1,28 @@
-# This workflow will triage pull requests and apply a label based on the
-# paths that are modified in the pull request.
-#
-# To use this workflow, you will need to set up a .github/labeler.yml
-# file with configuration.  For more information, see:
-# https://github.com/actions/labeler
-
 name: PR and Issue Labeler
 on:
   issues:
     types: [opened, edited]
-  pull_request_target:
-    types: [edited, closed, opened, synchronize, reopened]
+  workflow_run:
+    workflows: [PR label request]
+    types: [completed]
 
-permissions:
-  contents: read
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  # Closing or editing a closed PR must not cancel an active labeling run.
-  cancel-in-progress: ${{ github.event.pull_request.state != 'closed' }}
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.display_title }}
+  # Serialize PR changes. A close event must not cancel an active run.
+  cancel-in-progress: ${{ github.event_name == 'issues' }}
 
 jobs:
   labeler:
     name: Apply labels
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/pr-label-request.yml' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       issues: write
@@ -35,89 +32,93 @@ jobs:
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
         with:
           egress-policy: block
-          allowed-endpoints: >
-            api.github.com:443
-            raw.githubusercontent.com:443
-            github.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
-            sonarcloud.io:443
-            objects.githubusercontent.com:443
-            uploads.github.com:443
-            upload.pypi.org:443
-            test.pypi.org:443
-            codecov.io:443
-            uploader.codecov.io:443
-      - name: Label by title
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9
-        with:
-          script: |
-            const item = context.payload.issue || context.payload.pull_request;
-            const title = item.title.toLowerCase();
+          allowed-endpoints: api.github.com:443
 
-            const labels = new Set();
-
-            if (title.includes("deps")) labels.add("dependencies");
-            if (title.includes("chore")) labels.add("chore");
-            if (title.includes("fix")) labels.add("fixed");
-            if (title.includes("feat")) labels.add("feature");
-            if (title.includes("enode")) labels.add("enode");
-            if (title.includes("graphql")) labels.add("graphql");
-            if (title.includes("price")) labels.add("prices");
-            if (title.includes("sensor")) labels.add("sensor");
-            if (title.includes("number")) labels.add("number");
-            if (title.includes("breaking")) labels.add("breaking-change");
-
-            if (labels.size > 0) {
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: item.number,
-                labels: [...labels],
-              });
-            }
       - name: Check current PR state before file labels
-        id: file_label_state
-        if: github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9
+        if: github.event_name == 'workflow_run'
+        id: target
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
         with:
           script: |
-            const { data: pullRequest } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
+            // Fork runs can have an empty pull_requests array. The run name
+            // supplies only a candidate number, never authority to label it.
+            const run = context.payload.workflow_run;
+            const match = /^Label PR ([1-9][0-9]*)$/.exec(run.display_title);
+            const number = Number(match?.[1]);
+            if (!Number.isSafeInteger(number) || !run.head_repository) return false;
+
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: number,
             });
-            return pullRequest.state === "open";
+            if (pr.head.repo?.id !== run.head_repository.id ||
+                pr.head.ref !== run.head_branch || pr.head.sha !== run.head_sha) {
+              return false;
+            }
+            core.setOutput("number", number);
+            return pr.state === "open";
+
       - name: Apply labels
-        # Event payloads can be stale; use the state fetched immediately above.
-        if: steps.file_label_state.outputs.result == 'true'
-        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 #v7.0.0
+        if: steps.target.outputs.result == 'true'
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # @v7.0.0
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ steps.target.outputs.number }}
           configuration-path: .github/labeler.yml
           sync-labels: true
 
-      - name: Check current PR state before size labels
-        id: size_label_state
-        if: github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9
+      - name: Label by title and size
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
+        env:
+          PR_NUMBER: ${{ steps.target.outputs.number }}
+          WAS_OPEN: ${{ steps.target.outputs.result }}
         with:
           script: |
-            const { data: pullRequest } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
-            });
-            return pullRequest.state === "open";
-      - name: Size label
-        if: steps.size_label_state.outputs.result == 'true'
-        uses: codelytv/pr-size-labeler@19c335e7695ba922de938806dd129f0a9b992644 #v1
-        with:
-          xs_label: size/xs
-          xs_max_size: 10
-          s_label: size/s
-          s_max_size: 50
-          m_label: size/m
-          m_max_size: 200
-          l_label: size/l
-          l_max_size: 500
+            const { issue, workflow_run: run } = context.payload;
+            let item = issue;
+            if (!item) {
+              if (!process.env.PR_NUMBER) return;
+              // Recheck after file labeling in case the PR closed or changed.
+              ({ data: item } = await github.rest.pulls.get({
+                ...context.repo, pull_number: Number(process.env.PR_NUMBER),
+              }));
+              if (item.head.sha !== run.head_sha || item.head.repo?.id !== run.head_repository.id ||
+                  item.head.ref !== run.head_branch) return;
+            }
+
+            const title = item.title.toLowerCase();
+            const keywords = {
+              deps: "dependencies", chore: "chore", fix: "fixed", feat: "feature",
+              enode: "enode", graphql: "graphql", price: "prices", sensor: "sensor",
+              number: "number", breaking: "breaking-change",
+            };
+            const labels = Object.entries(keywords)
+              .filter(([keyword]) => title.includes(keyword))
+              .map(([, label]) => label);
+
+            const sizes = new Map([
+              ["size/xs", 10], ["size/s", 50], ["size/m", 200],
+              ["size/l", 500], ["size/xl", Infinity],
+            ]);
+            let size;
+            if (!issue && process.env.WAS_OPEN === "true" && item.state === "open") {
+              const changes = item.additions + item.deletions;
+              size = [...sizes].find(([, limit]) => changes < limit)[0];
+              labels.push(size);
+            }
+
+            const target = { ...context.repo, issue_number: item.number };
+            if (labels.length) {
+              await github.rest.issues.addLabels({ ...target, labels });
+            }
+            if (!size) return;
+            const previous = item.labels.map(label => label.name);
+            for (const name of previous) {
+              if (sizes.has(name) && name !== size) {
+                await github.rest.issues.removeLabel({ ...target, name });
+              }
+            }
+            if (size === "size/xl" && !previous.includes(size)) {
+              await github.rest.issues.createComment({
+                ...target,
+                body: "This PR changes at least 500 lines. Please keep it focused on a single change.",
+              });
+            }
