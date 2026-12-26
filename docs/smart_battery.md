@@ -164,7 +164,9 @@ until it becomes active.
 
 The first two attributes disappear when their timestamps pass. Both also
 expire with the cycle estimate 30 minutes after the last successful settings
-read. Expiry runs locally, including during a delay between polls. The
+read. After a successful settings change, the affected battery's estimate
+and deadlines disappear immediately until fresh settings arrive. A rejected
+change leaves them intact. Expiry runs locally, including during maintenance. The
 existing options and pending-change attributes follow the usual refresh
 schedule. See the [dashboard example](entities.md#monthly-feed-in-and-fixed-costs).
 
