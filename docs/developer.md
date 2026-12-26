@@ -34,6 +34,26 @@ The additional **Latest stable Home Assistant** job runs on pull requests, main 
 
 `poetry.lock` is authoritative for reproducibility. Update Home Assistant and the matching `pytest-homeassistant` version together, regenerate the lockfile with the pinned Poetry version, and rerun both required Home Assistant jobs plus both experimental Python 3.15 and 3.16 jobs. Record the actual interpreter and dependency versions with the results. The existing three skipped teardown cases remain visible in pytest's summary.
 
+## PR labels and Dependabot
+
+The **PR label request** workflow runs without repository permissions. After it
+completes, the default branch checks the PR number against GitHub's repository,
+branch and commit before applying file labels. It checks the PR again before
+using additions and deletions for the size label. Issues and closed PRs receive
+title labels only. The size cutoffs are 10, 50, 200 and 500 changed lines.
+
+**Dependabot auto-merge** follows a successful **Flake8 and pytest** PR run.
+Only an open, non-draft Dependabot PR from this repository targeting its
+default branch qualifies. Its single verified bot commit must still match
+the tested SHA and every update must be a patch or minor release. A major
+update or an additional commit requires manual review.
+
+Run `poetry run pytest -q tests/test_workflow_*.py tests/test_release_manifest.py`
+with Node.js 24 and Mike Farah's `yq` v4 on PATH. The tests use synthetic
+GitHub events and never merge a PR. After deployment, check the two workflows
+on the default branch under **Actions**. Their runs use the default branch SHA,
+so they may not appear in the contributing PR's check list.
+
 ## Documentation dependency lock
 
 On Linux x64 with Python 3.14 and uv **0.13.12**, regenerate the committed documentation lock when changing the input or approved resolved dependencies:

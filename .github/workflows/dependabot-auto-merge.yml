@@ -1,52 +1,80 @@
 name: Dependabot auto-merge
-# pull_request_target (not pull_request): GitHub hard-restricts GITHUB_TOKEN to
-# read-only for pull_request-triggered runs authored by dependabot[bot],
-# regardless of the permissions declared below, which made every "Enable
-# auto-merge" call below fail with "Resource not accessible by integration
-# (mergePullRequest)". pull_request_target grants the declared write
-# permissions instead. Safe here because this workflow never checks out the
-# PR's code - it only calls dependabot/fetch-metadata and `gh pr merge`.
-on: pull_request_target
 
-permissions:
-  contents: write
-  pull-requests: write
+on:
+  workflow_run:
+    workflows: [Flake8 and pytest]
+    types: [completed]
+
+permissions: {}
 
 jobs:
   dependabot:
-    # No job-level override: job-level `permissions:` fully replaces (rather
-    # than merges with) the workflow-level block above for this job, and the
-    # merge step below needs contents: write - inherit from workflow level
-    # instead of keeping a second, easily-out-of-sync copy here.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     runs-on: ubuntu-latest
-    if: ${{ github.actor == 'dependabot[bot]' }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
         with:
           egress-policy: block
-          allowed-endpoints: >
-            api.github.com:443
-            raw.githubusercontent.com:443
-            github.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
-            sonarcloud.io:443
-            objects.githubusercontent.com:443
-            uploads.github.com:443
-            upload.pypi.org:443
-            test.pypi.org:443
-            codecov.io:443
-            uploader.codecov.io:443
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # @v3
+          allowed-endpoints: api.github.com:443
+
+      - name: Verify the tested Dependabot update
+        id: update
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
         with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
+          script: |
+            // No checkout, PR artifacts or mutable PR text. GitHub sometimes
+            // delivers an empty workflow_run.pull_requests even for local PRs.
+            const { workflow_run: run, repository } = context.payload;
+            const { data: pulls } = await github.rest.pulls.list({
+              ...context.repo, state: "open", base: repository.default_branch,
+              head: `${context.repo.owner}:${run.head_branch}`, per_page: 2,
+            });
+            if (pulls.length !== 1) return;
+            const [pr] = pulls;
+            if (pr.state !== "open" || pr.draft !== false || pr.auto_merge ||
+                pr.user.login !== "dependabot[bot]" ||
+                pr.base.ref !== repository.default_branch || pr.head.repo?.id !== repository.id ||
+                pr.head.ref !== run.head_branch || pr.head.sha !== run.head_sha) return;
+
+            // fetch-metadata requires a pull_request payload. Read the same
+            // signed metadata from the sole commit, rejecting added commits.
+            const { data: commits } = await github.rest.pulls.listCommits({
+              ...context.repo, pull_number: pr.number, per_page: 2,
+            });
+            if (commits.length !== 1) return;
+            const [head] = commits;
+            if (head.sha !== run.head_sha || head.author?.login !== "dependabot[bot]" ||
+                head.commit.verification?.verified !== true) return;
+
+            const parts = head.commit.message.split("\n---\n");
+            if (parts.length !== 2) return;
+            const [document, footer] = parts[1].split("\n...\n");
+            if (!document.startsWith("updated-dependencies:\n") || footer === undefined) return;
+            const { stdout } = await exec.getExecOutput("yq", ["-p=yaml", "-o=json", ".", "-"], {
+              input: Buffer.from(document), silent: true,
+            });
+            const updates = JSON.parse(stdout)["updated-dependencies"];
+            const allowed = ["version-update:semver-patch", "version-update:semver-minor"];
+            if (Array.isArray(updates) && updates.length &&
+                updates.every(item => allowed.includes(item?.["update-type"]))) {
+              core.setOutput("number", pr.number);
+            }
 
       - name: Enable auto-merge for Dependabot PRs
-        if: ${{steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch'}}
-        run: gh pr merge --auto --squash "$PR_URL"
+        if: steps.update.outputs.number != ''
         env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.update.outputs.number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --match-head-commit "$HEAD_SHA" --auto --squash

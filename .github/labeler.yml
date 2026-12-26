@@ -24,7 +24,7 @@ blueprint:
 diagnostics:
   - changed-files:
       - any-glob-to-any-file:
-          - "custom_components/frank_energie/diagnostics.py‎"
+          - "custom_components/frank_energie/diagnostics.py"
 
 documentation:
   - changed-files:
