@@ -43,6 +43,8 @@ using additions and deletions for the size label. Issues and closed PRs receive
 title labels only. The size cutoffs are 10, 50, 200 and 500 changed lines.
 
 **Dependabot auto-merge** follows a successful **Flake8 and pytest** PR run.
+The run actor, PR author and commit author must all match the GitHub account
+ID of `dependabot[bot]` (`49699333`). A matching name alone is insufficient.
 Only an open, non-draft Dependabot PR from this repository targeting its
 default branch qualifies. Its single verified bot commit must still match
 the tested SHA and every update must be a patch or minor release. A major
