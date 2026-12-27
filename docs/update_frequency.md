@@ -217,12 +217,20 @@ Examples include:
 - Smart charging data
 - Smart battery data
 
-If authentication expires:
+The integration saves both replacement tokens when the client renews them,
+including when a later data request fails. Home Assistant uses the saved
+pair at the next startup.
 
-- Authenticated entities may become unavailable.
-- Public price entities continue to operate.
-- The integration automatically attempts token renewal.
-- If required, the integration can re-authenticate using stored credentials.
+If Frank Energie rejects the refresh token, the integration tries the saved
+login once. Home Assistant asks you to sign in again if those credentials
+are missing, unusable or explicitly rejected.
+
+During a temporary authentication outage, account data may be unavailable.
+The coordinators share a retry delay for that entry. It starts at 24–30
+seconds, doubles after consecutive failures and caps at 15 minutes.
+Server rate limits still apply. Public price requests can continue without
+account credentials while the integration is loaded. A failed initial setup
+uses Home Assistant's setup retry mechanism.
 
 ## Resolution Changes
 

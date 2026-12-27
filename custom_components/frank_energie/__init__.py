@@ -10,6 +10,7 @@ from collections.abc import Coroutine
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
+from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
@@ -20,9 +21,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from python_frank_energie import FrankEnergie
-from python_frank_energie.exceptions import AuthException, RateLimitException
+from python_frank_energie.exceptions import FrankEnergieException, RateLimitException
 from python_frank_energie.models import UserSites
 
 from .const import (
@@ -391,10 +393,16 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
         # Create API and Coordinators
         _LOGGER.debug("Creating Frank Energie API instance")
         clientsession = async_get_clientsession(self.hass)
+        limits = get_rate_limit_state(self.hass, self.entry)
+        credentials = (
+            {}
+            if limits.login_required_at == self.entry.modified_at
+            else self.entry.data
+        )
         api = FrankEnergie(
             clientsession=clientsession,
-            auth_token=self.entry.data.get(CONF_ACCESS_TOKEN),
-            refresh_token=self.entry.data.get(CONF_TOKEN),
+            auth_token=credentials.get(CONF_ACCESS_TOKEN),
+            refresh_token=credentials.get(CONF_TOKEN),
         )
 
         settings_coordinator = FrankEnergieSettingsCoordinator(
@@ -536,8 +544,12 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
                         self.hass.config_entries.async_update_entry(
                             self.entry, title=title
                         )
+                except ConfigEntryAuthFailed:
+                    raise
                 except Exception as ex:
-                    _LOGGER.warning("Could not restore site title: %s", ex)
+                    _LOGGER.warning(
+                        "Could not restore site title (%s)", type(ex).__name__
+                    )
             return
 
         if self.entry.data.get("site_reference") is None and access_token:
@@ -576,21 +588,10 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
             user_sites_data: UserSites = await coordinator.async_api_call(
                 "UserSites", coordinator.api.UserSites
             )
-        except AuthException:
-            coordinator.rate_limits.check_authentication_recovery()
-            _LOGGER.debug(
-                "Authentication failed during site fetch, attempting token renewal"
-            )
-            try:
-                await coordinator._try_renew_token()
-                user_sites_data = await coordinator.async_api_call(
-                    "UserSites", coordinator.api.UserSites
-                )
-            except RateLimitException:
-                raise
-            except Exception as renew_ex:
-                _LOGGER.exception("Token renewal failed during setup: %s", renew_ex)
-                raise ConfigEntryAuthFailed from renew_ex
+        except RateLimitException:
+            raise
+        except (FrankEnergieException, UpdateFailed, ClientError, TimeoutError):
+            raise ConfigEntryNotReady("Frank Energie site lookup unavailable") from None
 
         # Haal de bezorgsites op uit de 'UserSites' gegevens
         user_sites = user_sites_data.deliverySites
