@@ -492,6 +492,9 @@ During price polling, an account failure can start the entry's reauthentication
 flow without interrupting public prices. The last verified interval is valid
 only for the same site and electricity connection. Smart Heating keeps
 successful reads if another device summary fails.
+Statistics keep successful results when a separate read needs session
+recovery. If a historical request fails, the integration still saves
+progress for days already imported into Recorder.
 
 ## Reconfiguration Flow
 

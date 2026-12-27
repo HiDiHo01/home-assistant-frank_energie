@@ -15,12 +15,22 @@ from homeassistant.components.recorder import Recorder
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY, ConfigEntry
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.icon import async_get_icons
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
-from python_frank_energie.exceptions import RateLimitException, RequestException
-from python_frank_energie.models import Invoice, Invoices, PeriodUsageAndCosts
+from python_frank_energie.exceptions import (
+    AuthException,
+    RateLimitException,
+    RequestException,
+)
+from python_frank_energie.models import (
+    Authentication,
+    Invoice,
+    Invoices,
+    PeriodUsageAndCosts,
+)
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.frank_energie import FrankEnergieEntryData
@@ -350,6 +360,26 @@ async def test_correction_invalidation_and_stale_recovery(
     assert float(_state(hass, ids["annual"]).state) == pytest.approx(730)
     assert _state(hass, ids["weight"]).attributes["stale"] is False
     assert _requests(api)[-2:] == [("test-site", "2026-01")] * 2
+
+
+async def test_monthly_history_defers_a_recovered_read(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Keep annual data available and respect the normal monthly retry delay."""
+    freezer.move_to(_START)
+    entry = _entry(hass)
+    api = _api()
+    ids = _enable(hass, entry)
+    coordinator = await _start(hass, entry, api)
+    api.renew_token.return_value = Authentication("new-access", "new-refresh", None)
+    api.period_usage_and_costs.side_effect = AuthException("expired")
+    await _fill(coordinator, freezer)
+    assert coordinator.last_update_success
+    assert _state(hass, ids["weight"]).attributes["stale"] is True
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    api.renew_token.assert_awaited_once()
+    assert _requests(api) == [("test-site", "2025"), ("test-site", "2026-01")]
 
 
 async def test_history_respects_maintenance_and_shared_cooldown(
@@ -833,6 +863,55 @@ async def test_ordinary_daily_limit_does_not_trigger_optional_replay(
     assert stats.last_update_success
     assert stats.data[DATA_USAGE] is result
     api.period_usage_and_costs.assert_awaited_once_with("test-site", "2026-07-20")
+
+
+@pytest.mark.usefixtures("recorder_db_url")
+@pytest.mark.parametrize("recovered", [True, False])
+async def test_deferred_auth_failure_saves_daily_progress(
+    async_setup_recorder_instance: Callable[[HomeAssistant], Awaitable[Recorder]],
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    recovered: bool,
+) -> None:
+    """Checkpoint yesterday even when a deferred date requires a new session."""
+    recorder = await async_setup_recorder_instance(hass)
+    now = datetime(2026, 7, 21, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _entry(hass)
+    api = _api()
+    await _setup(hass, entry, api)
+    stats = entry.runtime_data.statistics_coordinator
+    pending = await async_deferred_usage_days(hass, entry, "test-site")
+    yesterday = now - timedelta(days=1)
+    missed = now - timedelta(days=3)
+    other = now - timedelta(days=2)
+    pending.update({day.date(): day for day in (missed, other, yesterday)})
+    await async_save_usage_days(hass, entry)
+    daily = PeriodUsageAndCosts(
+        "daily", None, _category(_reading(yesterday, 2, 0.2)), None
+    )
+    api.period_usage_and_costs.side_effect = [daily, AuthException("expired")]
+    api.renew_token.return_value = Authentication("new-access", "new-refresh", None)
+    if recovered:
+        result = await stats._async_fetch_and_record_usage(yesterday.date(), now)
+        assert result is daily
+        assert pending[missed.date()] == now
+        assert pending[other.date()] < pending[missed.date()]
+    else:
+        api.renew_token.side_effect = AuthException("expired")
+        with pytest.raises(ConfigEntryAuthFailed):
+            await stats._async_fetch_and_record_usage(yesterday.date(), now)
+    assert set(pending) == {missed.date(), other.date()}
+    api.renew_token.assert_awaited_once()
+    metadata, rows = await _history(hass, recorder)
+    key = next(name for name in metadata if "electricity_usage" in name)
+    assert [row["sum"] for row in rows[key]] == pytest.approx([2])
+    state = hass.data[f"{DOMAIN}_usage_import_state"][entry.entry_id]
+    saved = await state.store.async_load()
+    assert saved is not None
+    assert next(iter(saved.values())) == {
+        day.isoformat(): retry.isoformat() for day, retry in pending.items()
+    }
 
 
 @pytest.mark.usefixtures("recorder_db_url")

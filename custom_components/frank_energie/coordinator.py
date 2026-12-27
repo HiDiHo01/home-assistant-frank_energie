@@ -1308,11 +1308,8 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
 
         except RateLimitException:
             raise
-        except (RequestException, FrankEnergieException, ClientError) as ex:
-            _LOGGER.debug(
-                "Failed to fetch month summary: %s",
-                ex,
-            )
+        except (FrankEnergieException, ClientError, UpdateFailed) as ex:
+            _LOGGER.debug("Month summary unavailable (%s)", type(ex).__name__)
             return None
 
     async def _fetch_month_insights(self, period: str) -> MonthInsights | None:
@@ -1338,6 +1335,7 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
             FrankEnergieException,
             ClientError,
             TimeoutError,
+            UpdateFailed,
         ) as exc:
             _LOGGER.debug("MonthInsights unavailable (%s)", type(exc).__name__)
             return None
@@ -1396,7 +1394,7 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 "Period usage authentication failed (%s)", type(ex).__name__
             )
             return None
-        except (RequestException, FrankEnergieException, ClientError) as ex:
+        except (FrankEnergieException, ClientError, UpdateFailed) as ex:
             _LOGGER.debug("Period usage unavailable (%s)", type(ex).__name__)
             return None
 
@@ -4921,6 +4919,7 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             TimeoutError,
             ValueError,
             TypeError,
+            UpdateFailed,
         ) as err:
             _LOGGER.debug("Deferred usage unavailable (%s)", type(err).__name__)
             # Let other missed dates go first after a transient failure.
@@ -4974,9 +4973,15 @@ class FrankEnergieStatisticsCoordinator(FrankEnergieCoordinator):
             if recorded:
                 self._last_daily_fetch = (site, start_date)
                 pending.pop(start_date, None)
-            await self._async_recover_deferred_usage(pending, site, start_date, now_utc)
-            if pending != before and self._owns_usage_site(site):
-                await async_save_usage_days(self.hass, self.config_entry)
+            try:
+                await self._async_recover_deferred_usage(
+                    pending, site, start_date, now_utc
+                )
+            finally:
+                # Recorder may have accepted yesterday before a historical
+                # request raised a reauth error or was cancelled.
+                if pending != before and self._owns_usage_site(site):
+                    await async_save_usage_days(self.hass, self.config_entry)
             return usage
 
     @property

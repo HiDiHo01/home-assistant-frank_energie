@@ -28,7 +28,7 @@ from python_frank_energie.exceptions import (
     RateLimitException,
     RequestException,
 )
-from python_frank_energie.models import MarketPrices, PriceData
+from python_frank_energie.models import DeliverySite, MarketPrices, PriceData
 
 from custom_components.frank_energie import FrankEnergieComponent, async_remove_entry
 from custom_components.frank_energie.config_flow import ConfigFlow
@@ -390,6 +390,43 @@ async def test_update_failed_preserves_retry_policy(
         await coordinator._async_update_data()
     assert raised.value.retry_after == expected
     assert raised.value.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    "resource", ["month_summary", "period_usage_and_costs", "month_insights"]
+)
+async def test_recovered_statistics_read_keeps_sibling_data(
+    hass: HomeAssistant,
+    rate_entry: MockConfigEntry,
+    rate_api: MagicMock,
+    settings: FrankEnergieSettingsCoordinator,
+    resource: str,
+) -> None:
+    """Keep the other statistics result after a read needed session recovery."""
+    statistics = FrankEnergieStatisticsCoordinator(hass, rate_entry, rate_api, settings)
+    settings.data["delivery_site"] = DeliverySite.from_dict(
+        {"reference": "site-1", "segments": ["ELECTRICITY"]}
+    )
+    rate_api.month_insights.return_value = None
+    summary, usage = object(), object()
+    rate_api.month_summary.return_value = summary
+    rate_api.period_usage_and_costs.return_value = usage
+    getattr(rate_api, resource).side_effect = AuthException("expired")
+    rate_api.renew_token.return_value = SimpleNamespace(
+        authToken="new-access", refreshToken="new-refresh"
+    )
+    await statistics.async_refresh()
+    assert statistics.last_update_success
+    assert statistics.data["month_summary"] is (
+        None if resource == "month_summary" else summary
+    )
+    assert statistics.data["usage"] is (
+        None if resource == "period_usage_and_costs" else usage
+    )
+    rate_api.renew_token.assert_awaited_once()
+    rate_api.month_summary.assert_awaited_once_with("site-1")
+    rate_api.month_insights.assert_awaited_once_with("site-1", "2026-10")
+    rate_api.period_usage_and_costs.assert_awaited_once_with("site-1", "2026-10-27")
 
 
 async def test_invoice_failure_preserves_data_and_statistics(

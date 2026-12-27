@@ -496,6 +496,7 @@ class UsageHistoryCoordinator(DataUpdateCoordinator[dict[str, ProfileStatus]]):
             TimeoutError,
             ValueError,
             TypeError,
+            UpdateFailed,
         ) as err:
             _LOGGER.debug("Historical usage unavailable (%s)", type(err).__name__)
             usage = None
