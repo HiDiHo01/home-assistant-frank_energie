@@ -25,7 +25,8 @@ from python_frank_energie.exceptions import (
 )
 from python_frank_energie.models import Authentication
 
-from .helpers import decrypt_password
+from .exceptions import EncryptionError
+from .helpers import decrypt_password, preserve_legacy_credentials
 from .rate_limit import get_rate_limit_state
 
 _AUTH_EXPIRED = "Authentication has expired"
@@ -114,9 +115,21 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
             CONF_ACCESS_TOKEN: access,
             CONF_TOKEN: refresh,
         }
-        data.pop(CONF_USERNAME, None)
-        data.pop(CONF_PASSWORD, None)
-        self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+        options = dict(self.config_entry.options)
+        try:
+            preserve_legacy_credentials(self.hass, self.config_entry, options)
+        except EncryptionError:
+            # Keep the original data until the instance key is available again.
+            self.logger.debug("Deferring migration of legacy Frank Energie credentials")
+        else:
+            data.pop(CONF_USERNAME, None)
+            data.pop(CONF_PASSWORD, None)
+        if options == self.config_entry.options:
+            self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+        else:
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data=data, options=options
+            )
         self.rate_limits.authentication_succeeded()
 
     async def _request[R](

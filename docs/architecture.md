@@ -357,6 +357,10 @@ renewal and silent login. Resource reads can still run concurrently. It uses
 `get_tokens()` to persist a complete rotation only while the entry still
 holds the previous pair. A request that finishes after reconfiguration
 cannot overwrite the replacement credentials.
+On rotation, an older entry with credentials only in its data moves them
+to options in the same update. The password is encrypted and existing
+login options take precedence. If encryption is unavailable, the original
+credentials stay in place until a later rotation.
 
 ## Update Architecture
 
@@ -484,6 +488,10 @@ raises `ConfigEntryAuthFailed` so Home Assistant can start
 [entry's retry policy](update_frequency.md#authenticated-data).
 Only explicitly selected reads can repeat after authentication recovery.
 The integration never automatically replays a failed settings change.
+During price polling, an account failure can start the entry's reauthentication
+flow without interrupting public prices. The last verified interval is valid
+only for the same site and electricity connection. Smart Heating keeps
+successful reads if another device summary fails.
 
 ## Reconfiguration Flow
 

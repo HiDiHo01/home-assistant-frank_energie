@@ -34,14 +34,19 @@ from python_frank_energie.exceptions import (
     FrankEnergieException,
     RateLimitException,
 )
+from python_frank_energie.models import ContractPriceResolutionState
 from yarl import URL
 
 from custom_components.frank_energie.const import DOMAIN
 from custom_components.frank_energie.coordinator import (
     FrankEnergieBatterySessionCoordinator,
+    FrankEnergiePriceCoordinator,
     FrankEnergieSettingsCoordinator,
 )
+from custom_components.frank_energie.exceptions import EncryptionError
+from custom_components.frank_energie.helpers import decrypt_password, encrypt_password
 from custom_components.frank_energie.rate_limit import AuthenticationUnavailable
+from tests.test_contract_support import _api_for_contracts
 from tests.utils import ResponseMocks
 
 _SITES = {"data": {"userSites": [{"reference": "site-1"}]}}
@@ -150,6 +155,77 @@ async def test_implicit_renewal_survives_restart(
     assert restarted is not None
     assert restarted.reference == "site-1"
     assert _operations(aioclient_mock) == ["RenewToken", "UserSites", "UserSites"]
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_legacy_login_survives_implicit_renewal(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    aioclient_mock: AiohttpClientMocker,
+    encrypted: bool,
+) -> None:
+    """Keep legacy credentials usable when a rotated refresh token is later denied."""
+    username = entry.options[CONF_USERNAME]
+    password = entry.options[CONF_PASSWORD]
+    saved = encrypt_password(hass, password) if encrypted else password
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_USERNAME: username, CONF_PASSWORD: saved},
+        options={"interval_settings": 12},
+    )
+    rotated = {"authToken": _token(1), "refreshToken": _token(48)}
+    recovered = {"authToken": _token(4), "refreshToken": _token(72)}
+    _respond(
+        aioclient_mock,
+        {"data": {"renewToken": rotated}},
+        _SITES,
+        _REJECTED,
+        {"data": {"login": recovered}},
+        _SITES,
+    )
+    await _settings(hass, entry)._fetch_user_sites()
+    assert entry.data[CONF_TOKEN] == rotated["refreshToken"]
+    assert CONF_USERNAME not in entry.data
+    assert CONF_PASSWORD not in entry.data
+    assert entry.options["interval_settings"] == 12
+    assert entry.options[CONF_USERNAME] == username
+    assert entry.options[CONF_PASSWORD] != password
+    assert decrypt_password(hass, entry.options[CONF_PASSWORD]) == password
+    freezer.tick(timedelta(hours=2))
+    sites = await _settings(hass, entry)._fetch_user_sites()
+    assert sites is not None
+    assert sites.reference == "site-1"
+    assert entry.data[CONF_TOKEN] == recovered["refreshToken"]
+    assert _operations(aioclient_mock) == [
+        "RenewToken",
+        "UserSites",
+        "RenewToken",
+        "Login",
+        "UserSites",
+    ]
+
+
+async def test_legacy_login_migration_waits_for_encryption_key(
+    hass: HomeAssistant, entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Keep the original login and save the rotation if encryption is unavailable."""
+    original = dict(entry.options)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, **original}, options={}
+    )
+    rotated = {"authToken": _token(1), "refreshToken": _token(48)}
+    _respond(aioclient_mock, {"data": {"renewToken": rotated}}, _SITES)
+    with patch(
+        "custom_components.frank_energie.helpers._get_fernet_key",
+        side_effect=EncryptionError("Missing instance key"),
+    ):
+        await _settings(hass, entry)._fetch_user_sites()
+    assert entry.data[CONF_ACCESS_TOKEN] == rotated["authToken"]
+    assert entry.data[CONF_TOKEN] == rotated["refreshToken"]
+    assert entry.data[CONF_USERNAME] == original[CONF_USERNAME]
+    assert entry.data[CONF_PASSWORD] == original[CONF_PASSWORD]
+    assert not entry.options
 
 
 async def test_rejected_refresh_restores_polling(
@@ -349,6 +425,67 @@ async def test_public_prices_during_authentication_outage(
     assert account is None
     assert _operations(aioclient_mock) == ["RenewToken", "MarketPrices"]
     assert "Authorization" not in aioclient_mock.mock_calls[-1][3]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("resource", ["contract_price_resolution_state", "user_prices"])
+async def test_price_refresh_keeps_public_data_during_reauth(
+    hass: HomeAssistant, entry: MockConfigEntry, resource: str
+) -> None:
+    """Keep the verified interval and public prices while one account flow is open."""
+    integration = await async_get_integration(hass, DOMAIN)
+    await integration.async_get_platform("config_flow")
+    hass.config_entries.async_update_entry(entry, options={})
+    api = _api_for_contracts(("ELECTRICITY", "GAS"), 15)
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    prices = FrankEnergiePriceCoordinator(hass, entry, api, settings)
+    prices._connection_id = "fixture-connection"
+    prices._resolution_state_connection_id = prices._connection_id
+    state = ContractPriceResolutionState(active_option="PT15M")
+    prices._static_contract_price_resolution_state = state
+    prices._api_resolution_state = state
+    api.contract_price_resolution_state.return_value = state
+    getattr(api, resource).side_effect = AuthException("expired")
+    api.renew_token.side_effect = AuthException("expired")
+    await prices.async_refresh()
+    assert prices.last_update_success
+    await prices.async_refresh()
+    await hass.async_block_till_done()
+    assert prices.last_update_success
+    assert prices.data["contract_price_resolution_state"] is state
+    electricity = prices.data["electricity"]
+    assert electricity is not None
+    assert electricity.all
+    assert api.prices.await_count >= 1
+    assert getattr(api, resource).await_count >= 1
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == SOURCE_REAUTH
+    assert flow["context"]["entry_id"] == entry.entry_id
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_public_client_recovers_from_rejected_refresh(
+    hass: HomeAssistant, entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Fetch prices without account headers if the first preflight requires reauth."""
+    integration = await async_get_integration(hass, DOMAIN)
+    await integration.async_get_platform("config_flow")
+    hass.config_entries.async_update_entry(entry, options={})
+    settings = _settings(hass, entry)
+    responses = ResponseMocks()
+    responses.add(datetime(2026, 12, 26, tzinfo=UTC), [0.2] * 24, [1.23] * 24)
+    _respond(aioclient_mock, _REJECTED, next(responses))
+    public, account = await settings._fetch_price_sources(
+        date(2026, 12, 26), date(2026, 12, 27), "NL"
+    )
+    await hass.async_block_till_done()
+    assert public is not None
+    assert len(public.electricity.all) == 24
+    assert account is None
+    assert _operations(aioclient_mock) == ["RenewToken", "MarketPrices"]
+    assert "Authorization" not in aioclient_mock.mock_calls[-1][3]
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == SOURCE_REAUTH
 
 
 async def test_explicit_session_renewal_is_persisted(
