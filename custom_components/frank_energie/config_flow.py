@@ -811,18 +811,9 @@ class ConfigFlow(config_entries.ConfigFlow):
 
     @staticmethod
     @callback
-    def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
-    ) -> Optional[config_entries.OptionsFlow]:
-        """Get options flow handler only if a site is selected."""
-        _LOGGER.debug("Preparing options flow for entry %s", config_entry.entry_id)
-        entry_data = config_entry.data
-        if CONF_SITE in entry_data:
-            _LOGGER.debug("Delivery site selected; providing options flow")
-            return FrankEnergieOptionsFlowHandler(entry_data)
-
-        _LOGGER.debug("No site selected, no options flow available.")
-        return NoOptionsAvailableFlowHandler()
+    def async_get_options_flow(config_entry: ConfigEntry) -> config_entries.OptionsFlow:
+        """Create the options flow for the selected entry."""
+        return FrankEnergieOptionsFlowHandler()
 
     @staticmethod
     def _validate_login_input(user_input: dict[str, Any]) -> dict[str, str]:
@@ -853,14 +844,12 @@ class NoSitesFoundError(Exception):
 class FrankEnergieOptionsFlowHandler(config_entries.OptionsFlow):
     """Frank Energie config flow options handler."""
 
-    def __init__(self, entry_data: dict[str, Any]) -> None:
-        """Initialize Frank Energie options flow."""
-        self.entry_data = entry_data
-
     async def async_step_init(
-        self, user_input: Optional[dict[str, Any]] = None
+        self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage the options."""
+        """Leave saved options untouched when no delivery site is selected."""
+        if CONF_SITE not in self.config_entry.data:
+            return self.async_abort(reason="no_site")
         return await self.async_step_user(user_input)
 
     def _get_password_to_validate(
@@ -1157,20 +1146,4 @@ class FrankEnergieOptionsFlowHandler(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="user", data_schema=data_schema, errors=errors
-        )
-
-
-class NoOptionsAvailableFlowHandler(config_entries.OptionsFlow):
-    """Handler for displaying a message when no options are available."""
-
-    async def async_step_init(self, user_input=None):
-        """Display a message that no options are available."""
-        if user_input is not None:
-            # You can handle the user action here, such as closing the form or navigating back
-            return self.async_create_entry(title="", data={})
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema({}),
-            errors={"base": "You do not have to login for this entry."},
         )

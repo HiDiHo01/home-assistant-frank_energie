@@ -770,6 +770,10 @@ async def test_legacy_entry_without_site_preserves_its_existing_account(
         assert result["type"] is FlowResultType.ABORT
         assert reconfigure_entry.data[CONF_ACCESS_TOKEN] == "new-access-token"
         assert "site_reference" not in reconfigure_entry.data
+        assert reconfigure_entry.options[CONF_USERNAME] == username
+        saved = reconfigure_entry.options[CONF_PASSWORD]
+        assert saved != _CREDENTIALS[CONF_PASSWORD]
+        assert decrypt_password(hass, saved) == _CREDENTIALS[CONF_PASSWORD]
         reload_entry.assert_awaited_once_with(reconfigure_entry.entry_id)
     else:
         assert result["type"] is FlowResultType.FORM
