@@ -78,6 +78,7 @@ def _run_dependabot(
     pr_fields: dict[str, object] | None = None,
     verified: bool = True,
     author: str = "dependabot[bot]",
+    author_id: int = 49699333,
     sha: str = "tested",
     count: int = 1,
     matches: int = 1,
@@ -93,7 +94,7 @@ def _run_dependabot(
         "path": ".github/workflows/ci.yaml",
         "conclusion": "success",
         "head_repository": {"id": 42},
-        "actor": {"login": "dependabot[bot]"},
+        "actor": {"login": "dependabot[bot]", "id": 49699333},
         "head_branch": branch,
         "head_sha": "tested",
         "pull_requests": [],
@@ -101,7 +102,7 @@ def _run_dependabot(
     }
     pull = {
         "number": 42,
-        "user": {"login": "dependabot[bot]"},
+        "user": {"login": "dependabot[bot]", "id": 49699333},
         "base": {"ref": "main"},
         "head": {"repo": {"id": 42}, "ref": branch, "sha": "tested"},
         "state": "open",
@@ -117,7 +118,7 @@ def _run_dependabot(
     )
     commit = {
         "sha": sha,
-        "author": {"login": author},
+        "author": {"login": author, "id": author_id},
         "commit": {"message": message, "verification": {"verified": verified}},
     }
     program = f"""
@@ -167,6 +168,8 @@ process.stdout.write(JSON.stringify(calls));
         {"conclusion": "cancelled"},
         {"path": ".github/workflows/other.yml"},
         {"actor": {"login": "contributor"}},
+        {"actor": {"login": "dependabot[bot]", "id": 123}},
+        {"actor": {"login": "dependabot[bot]"}},
         {"head_repository": {"id": 43}},
         {"head_branch": "feature"},
     ],
@@ -183,6 +186,8 @@ def test_ineligible_run_never_starts_merge_job(change: dict[str, object]) -> Non
         {"draft": True},
         {"auto_merge": {"enabled_by": "owner"}},
         {"user": {"login": "contributor"}},
+        {"user": {"login": "dependabot[bot]", "id": 123}},
+        {"user": {"login": "dependabot[bot]"}},
         {"base": {"ref": "release"}},
         {
             "head": {
@@ -215,6 +220,7 @@ def test_unverified_or_ambiguous_sources_cannot_request_merge() -> None:
     assert "number" not in _run_dependabot(count=2)
     assert "number" not in _run_dependabot(verified=False)
     assert "number" not in _run_dependabot(author="contributor")
+    assert "number" not in _run_dependabot(author_id=123)
     assert "number" not in _run_dependabot(sha="new")
 
 
