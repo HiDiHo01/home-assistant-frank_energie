@@ -351,7 +351,12 @@ Provides:
 - Battery functionality
 - Consumption information
 
-The coordinator automatically handles token renewal when possible.
+The coordinators share one SDK client per config entry. The common API
+coordinator in `api_coordinator.py` serializes SDK authentication checks,
+renewal and silent login. Resource reads can still run concurrently. It uses
+`get_tokens()` to persist a complete rotation only while the entry still
+holds the previous pair. A request that finishes after reconfiguration
+cannot overwrite the replacement credentials.
 
 ## Update Architecture
 
@@ -472,17 +477,13 @@ Sensitive information is removed before diagnostics are exported.
 
 ## Reauthentication Flow
 
-The integration supports:
-
-```text
-async_step_reauth
-```
-
-Used when:
-
-- Credentials change
-- Authentication expires
-- Login is required again
+After a rejected refresh clears the SDK session, the next recovery step
+is a single login using the saved credentials. A missing or rejected login
+raises `ConfigEntryAuthFailed` so Home Assistant can start
+`async_step_reauth`. Transient failures use the
+[entry's retry policy](update_frequency.md#authenticated-data).
+Only explicitly selected reads can repeat after authentication recovery.
+The integration never automatically replays a failed settings change.
 
 ## Reconfiguration Flow
 

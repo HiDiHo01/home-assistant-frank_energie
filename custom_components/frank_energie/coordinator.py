@@ -18,18 +18,11 @@ from zoneinfo import ZoneInfo
 from aiohttp import ClientError
 from homeassistant.components.persistent_notification import async_create
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import (
-    CONF_ACCESS_TOKEN,
-    CONF_PASSWORD,
-    CONF_TOKEN,
-    CONF_USERNAME,
-)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import (
-    DataUpdateCoordinator,
     UpdateFailed,
 )
 from homeassistant.util import dt as dt_util
@@ -43,6 +36,7 @@ from python_frank_energie.exceptions import (
     NoMarketPricesAvailableException,
     RequestException,
     RateLimitException,
+    RefreshTokenInvalidException,
 )
 from python_frank_energie.models import (
     ContractPriceResolutionState,
@@ -133,11 +127,11 @@ from .const import (
 from .device_inventory import async_identify_inventory_device, validated_inventory_ids
 from .helpers import (
     api_maintenance_active,
-    decrypt_password,
     known_site_contracts,
     price_cache_store,
 )
-from .rate_limit import get_rate_limit_state, rate_limit_update_failed
+from .api_coordinator import FrankEnergieApiCoordinator
+from .rate_limit import AuthenticationUnavailable, rate_limit_update_failed
 from .mutation_queue import MutationQueue
 from .repairs import async_process_device_inventory
 from .usage_history import InsightYear
@@ -148,32 +142,7 @@ _LOGGER = logging.getLogger(__name__)
 BATTERY_SETTINGS_REFRESH_INTERVAL: Final[timedelta] = timedelta(minutes=30)
 # Retry ambiguous empty responses and transient failures without discarding cache.
 BATTERY_SETTINGS_FAILURE_RETRY_INTERVAL: Final[timedelta] = timedelta(minutes=15)
-_LOG_AUTH_TOKENS_EXPIRED: Final = (
-    "Authentication tokens expired, trying to renew them (%s)"
-)
 _DEFAULT_ENTRY_TITLE: Final[str] = "no title"
-
-
-def _get_token_expires_at(api: Any) -> datetime | None:
-    """Safely get token expiration timestamp for backward compatibility."""
-    if hasattr(api, "token_expires_at"):
-        return api.token_expires_at
-    if hasattr(api, "_auth") and api._auth and hasattr(api._auth, "expires_at"):
-        return api._auth.expires_at
-    return None
-
-
-def _get_refresh_token_expires_at(api: Any) -> datetime | None:
-    """Safely get refresh token expiration timestamp for backward compatibility."""
-    if hasattr(api, "refresh_token_expires_at"):
-        return api.refresh_token_expires_at
-    if (
-        hasattr(api, "_auth")
-        and api._auth
-        and hasattr(api._auth, "refresh_token_expires_at")
-    ):
-        return api._auth.refresh_token_expires_at
-    return None
 
 
 def _amsterdam_date(moment: datetime) -> date:
@@ -570,7 +539,7 @@ class _PriceIdentitySuperseded(Exception):
     """A price refresh belongs to a superseded site or connection."""
 
 
-class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
+class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
     """Get the latest data and update the states."""
 
     # Define the hour at which to fetch tomorrow's prices in UTC
@@ -592,15 +561,11 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             hass,
             _LOGGER,
             name="Frank Energie coordinator",
+            api=api,
             update_interval=None,
             config_entry=config_entry,
         )
         self._mutation_queue = MutationQueue()
-        self._auth_lock = self._get_shared_auth_lock(api)
-        self.hass = hass
-        self.config_entry = config_entry
-        self.api = api
-        self.rate_limits = get_rate_limit_state(hass, config_entry)
         self._today_prices_logged: bool = False
         self._tomorrow_prices_logged: bool = False
         self._cache: dict[str, object] = {}  # <--- hier cache je prijzen
@@ -653,29 +618,6 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         # None = not yet checked; True/False = confirmed this session.
         # Reset to None daily so PV ownership is re-probed in case of new installation.
         self._has_pv_systems: bool | None = None
-
-    async def async_api_call[**P, T](
-        self,
-        resource: str,
-        method: Callable[P, Awaitable[T]],
-        *args: P.args,
-        **kwargs: P.kwargs,
-    ) -> T:
-        """Apply the entry's cooldown before making a public client method call."""
-        return await self.rate_limits.async_call(
-            resource,
-            lambda: method(*args, **kwargs),
-            authenticated=self.api.is_authenticated and resource != "login",
-        )
-
-    @staticmethod
-    def _get_shared_auth_lock(api: FrankEnergie) -> asyncio.Lock:
-        """Return an auth lock shared by coordinators using the same API client."""
-        lock = getattr(api, "_frank_energie_auth_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            api._frank_energie_auth_lock = lock
-        return lock
 
     @property
     def old_site_reference(self) -> str | None:
@@ -1336,21 +1278,14 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self._mark_lowest_16p_event_fired(today)
 
     async def _fetch_user_sites(self) -> UserSites | None:
-        """Fetch user sites from the API."""
-        if not self.api.is_authenticated:
-            _LOGGER.debug(
-                "Skipping user sites fetch because the client is not authenticated"
-            )
+        """Fetch sites, recovering a lost account while preserving public mode."""
+        if not self.account_configured:
             return None
-        try:
-            return await self.async_api_call("UserSites", self.api.UserSites)
-        except AuthException as ex:
-            _LOGGER.warning("Authentication failed while fetching user sites: %s", ex)
-            return None
+        return await self.async_api_call("UserSites", self.api.UserSites)
 
     async def _fetch_month_summary(self) -> MonthSummary | None:
         """Fetch month summary from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping month summary fetch because the client is not authenticated"
             )
@@ -1366,11 +1301,9 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             )
 
         except AuthException as ex:
-            _LOGGER.debug(
-                "Authentication failed while fetching month summary: %s",
-                ex,
+            await self._try_renew_token(
+                login=isinstance(ex, RefreshTokenInvalidException)
             )
-            await self._try_renew_token()
             return None
 
         except RateLimitException:
@@ -1384,7 +1317,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     async def _fetch_month_insights(self, period: str) -> MonthInsights | None:
         """Fetch month insights only for authenticated sites with known contracts."""
-        if not self.api.is_authenticated or not self.site_reference:
+        if not self.account_configured or not self.site_reference:
             return None
 
         settings_data = self.settings_coordinator.data
@@ -1422,7 +1355,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     async def _fetch_invoices(self) -> Invoices | None:
         """Fetch invoices from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping invoices fetch because the client is not authenticated"
             )
@@ -1441,7 +1374,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, start_date: date | str
     ) -> PeriodUsageAndCosts | None:
         """Fetch period usage without logging provider messages or account details."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping period usage fetch because the client is not authenticated"
             )
@@ -1508,11 +1441,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 )
 
     async def _fetch_user_data(self) -> User | None:
-        """Fetch user data from the API."""
-        if not self.api.is_authenticated:
-            _LOGGER.debug(
-                "Skipping user data fetch because the client is not authenticated"
-            )
+        """Fetch account settings without silently switching to public mode."""
+        if not self.account_configured:
             return None
         if not self.site_reference:
             _LOGGER.warning("Site reference is missing, cannot fetch user data.")
@@ -1529,13 +1459,10 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             raise ConfigEntryAuthFailed(
                 "Frank Energie authentication is required"
             ) from None
-        except AuthException:
-            _LOGGER.warning("Authentication failed while fetching user data")
-            return None
-        except RateLimitException:
+        except (AuthException, RateLimitException):
             raise
         except (RequestException, FrankEnergieException, ClientError) as ex:
-            _LOGGER.warning("No user data available: %s", ex)
+            _LOGGER.warning("No user data available (%s)", type(ex).__name__)
             return None
 
     async def _fetch_contract_price_resolution_state(
@@ -1544,7 +1471,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         """Fetch the contract status for the selected electricity connection."""
         if self._price_contracts() == {"GAS"}:
             return None
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping contract price resolution state fetch: user is not authenticated"
             )
@@ -1572,10 +1499,14 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         except RateLimitException as err:
             _LOGGER.debug("Contract price resolution state rate limited: %s", err)
             return self._api_resolution_state
-        except asyncio.CancelledError:
+        except ConfigEntryAuthFailed:
             raise
+        except AuthenticationUnavailable:
+            return self._api_resolution_state
         except Exception as err:
-            _LOGGER.exception("Error fetching ContractPriceResolutionState: %s", err)
+            _LOGGER.warning(
+                "Contract price resolution unavailable (%s)", type(err).__name__
+            )
             return None
 
     def _accept_contract_price_resolution_state(
@@ -1615,6 +1546,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             (
                 AuthException,
                 AuthRequiredException,
+                ConfigEntryAuthFailed,
+                UpdateFailed,
                 RateLimitException,
                 asyncio.CancelledError,
             ),
@@ -1647,7 +1580,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, start_date: date, is_smart_charging: bool
     ) -> dict[str, EnodeChargers] | None:
         """Fetch Enode chargers from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             return None
         if not is_smart_charging:
             _LOGGER.debug("Skipping Enode chargers fetch: smart charging is disabled")
@@ -1670,7 +1603,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, is_smart_trading: bool
     ) -> SmartBatteries | None:
         """Fetch smart batteries from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             return None
         if not is_smart_trading:
             _LOGGER.debug("Skipping smart batteries fetch: smart trading is disabled")
@@ -1688,7 +1621,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, is_smart_charging: bool
     ) -> EnodeVehicles | None:
         """Fetch Enode vehicles from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             return None
         if not is_smart_charging:
             _LOGGER.debug("Skipping Enode vehicles fetch: smart charging is disabled")
@@ -1727,7 +1660,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         the flag resets to ``None`` daily to re-probe in case of new installs.
         Failures leave the flag unchanged so the next cycle retries.
         """
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping smart PV systems fetch because the client is not authenticated"
             )
@@ -1755,7 +1688,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self, device_id: str
     ) -> SmartPvSystemSummary | None:
         """Fetch Smart PV system summary from the API."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             return None
         if not device_id:
             _LOGGER.warning(
@@ -1776,7 +1709,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
         self,
     ) -> tuple[UserSmartFeedInStatus | None, bool]:
         """Fetch feed-in status and record whether a null response is authoritative."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             _LOGGER.debug(
                 "Skipping user smart feed-in fetch because the client is not authenticated"
             )
@@ -1795,7 +1728,7 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     async def _fetch_battery_details(self, battery) -> SmartBatteryDetails | None:
         """Fetch details for a single smart battery."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             return None
         if not self.site_reference:
             _LOGGER.warning("Site reference is missing, cannot fetch battery details.")
@@ -1898,9 +1831,10 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
             return None
 
         except AuthException as err:
-            _LOGGER.debug(_LOG_AUTH_TOKENS_EXPIRED, err)
-            await self._try_renew_token()
-            raise UpdateFailed(err) from err
+            await self._try_renew_token(
+                login=isinstance(err, RefreshTokenInvalidException)
+            )
+            raise UpdateFailed("Authentication restored. Retry the request.") from None
 
     def _combine_price_data(self, today_data: Any, tomorrow_data: Any) -> Any:
         """Combine price data without mutating cached API model instances."""
@@ -1990,8 +1924,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     ) -> FrankEnergieData:
         """Combine price sources while preserving the newest overlapping value."""
         result: FrankEnergieData = {  # type: ignore[typeddict-unknown-key]
-            DATA_TOKEN_EXPIRES_AT: _get_token_expires_at(self.api),
-            DATA_REFRESH_TOKEN_EXPIRES_AT: _get_refresh_token_expires_at(self.api),
+            DATA_TOKEN_EXPIRES_AT: self.api.token_expires_at,
+            DATA_REFRESH_TOKEN_EXPIRES_AT: self.api.refresh_token_expires_at,
             DATA_MONTH_SUMMARY: cache.data_month_summary,
             DATA_INVOICES: cache.data_invoices,
             DATA_USAGE: cache.data_period_usage,
@@ -2502,8 +2436,15 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 resolution=self.resolution,
             )
 
+        except AuthenticationUnavailable:
+            return await self._fetch_public_prices_unauthenticated(
+                start_date, end_date, country_code
+            )
         except RateLimitException as err:
-            if err.operation_name != FrankEnergie.RENEW_TOKEN_OPERATIONNAME:
+            if err.operation_name not in (
+                FrankEnergie.RENEW_TOKEN_OPERATIONNAME,
+                FrankEnergie.LOGIN_OPERATION_NAME,
+            ):
                 raise
             return await self._fetch_public_prices_unauthenticated(
                 start_date, end_date, country_code
@@ -2561,6 +2502,8 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
                 end_date,
             )
 
+        except AuthenticationUnavailable:
+            return None
         except RequestException as ex:
             if not _is_no_market_prices_error(ex):
                 raise
@@ -2739,105 +2682,25 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
 
     async def _handle_fetch_exceptions(self, ex: Exception) -> None:
         """Normalize fetch exceptions for DataUpdateCoordinator callers."""
-        if isinstance(ex, (ConfigEntryAuthFailed, AuthRequiredException)):
+        if isinstance(ex, ConfigEntryAuthFailed):
             raise ex
         if isinstance(ex, RateLimitException):
             raise rate_limit_update_failed(ex, self.update_interval) from ex
         if isinstance(ex, UpdateFailed):
             raise ex
-        if isinstance(ex, RequestException) and str(ex).startswith("user-error:"):
-            raise ConfigEntryAuthFailed from ex
-        if isinstance(ex, AuthException):
-            _LOGGER.debug(_LOG_AUTH_TOKENS_EXPIRED, ex)
+        if (
+            isinstance(ex, RequestException)
+            and str(ex) == "user-error: authentication required"
+        ):
+            raise ConfigEntryAuthFailed("Authentication is required") from None
+        if isinstance(ex, (AuthException, AuthRequiredException)):
             try:
-                await self._try_renew_token()
+                await self._try_renew_token(
+                    login=isinstance(ex, RefreshTokenInvalidException)
+                )
             except RateLimitException as err:
                 raise rate_limit_update_failed(err, self.update_interval) from err
-            raise UpdateFailed(ex) from ex
-
-    async def _try_renew_token(self) -> None:
-        """Try to renew authentication token with shared-client serialization."""
-
-        async with self._auth_lock:
-            # A failed silent login must not trigger another token renewal
-            # until the provider's authentication cooldown has expired.
-            self.rate_limits.check_authentication_recovery()
-            try:
-                updated_tokens = await self.async_api_call(
-                    "renew_token",
-                    self.api.renew_token,
-                )
-                updated_data = {
-                    **self.config_entry.data,
-                    CONF_ACCESS_TOKEN: updated_tokens.authToken,
-                    CONF_TOKEN: updated_tokens.refreshToken,
-                }
-                # Clean up old plaintext credentials in data if any
-                updated_data.pop(CONF_USERNAME, None)
-                updated_data.pop(CONF_PASSWORD, None)
-
-                # Update the config entry with the new tokens
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry, data=updated_data
-                )
-
-                _LOGGER.debug("Successfully renewed token")
-
-            except AuthException as ex:
-                await self._async_reauthenticate(ex)
-
-    async def _async_reauthenticate(self, renewal_error: AuthException) -> None:
-        """Try stored credentials while the caller holds the shared auth lock."""
-        _LOGGER.debug(
-            "Token renewal failed, attempting silent re-login using stored credentials"
-        )
-        username = self.config_entry.options.get(
-            CONF_USERNAME
-        ) or self.config_entry.data.get(CONF_USERNAME)
-        password = self.config_entry.options.get(
-            CONF_PASSWORD
-        ) or self.config_entry.data.get(CONF_PASSWORD)
-
-        if username and password:
-            try:
-                decrypted_password = decrypt_password(self.hass, password)
-                if not decrypted_password:
-                    raise AuthException("Decrypted password is empty")
-                auth = await self.async_api_call(
-                    "login", self.api.login, username, decrypted_password
-                )
-                updated_data = {
-                    **self.config_entry.data,
-                    CONF_ACCESS_TOKEN: auth.authToken,
-                    CONF_TOKEN: auth.refreshToken,
-                }
-                updated_data.pop(CONF_USERNAME, None)
-                updated_data.pop(CONF_PASSWORD, None)
-
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry, data=updated_data
-                )
-                _LOGGER.info(
-                    "Successfully re-authenticated silently using stored credentials"
-                )
-                return
-            except RateLimitException:
-                raise
-            except (AuthException, FrankEnergieException):
-                _LOGGER.warning(
-                    "Silent re-login failed with API/Auth error; starting reauthentication"
-                )
-            except Exception as login_ex:
-                _LOGGER.warning(
-                    "Unexpected silent re-login failure (%s); retrying later",
-                    type(login_ex).__name__,
-                )
-                raise UpdateFailed(
-                    "Unexpected silent re-login failure; retry later"
-                ) from None
-
-        _LOGGER.warning("Token renewal failed; starting reauthentication")
-        raise ConfigEntryAuthFailed("Authentication has expired") from None
+            raise UpdateFailed("Authentication restored. Retry the request.") from None
 
     async def _fetch_authenticated[T](
         self,
@@ -2846,14 +2709,20 @@ class FrankEnergieCoordinator(DataUpdateCoordinator[FrankEnergieData]):
     ) -> T | None:
         """Execute an authenticated API call while redacting private response data."""
         operation = getattr(method, "__name__", type(method).__name__)
-        if not self.api.is_authenticated:
-            _LOGGER.warning("API not authenticated, skipping call to %s", operation)
+        if not self.account_configured:
+            _LOGGER.debug("Skipping account request in public mode: %s", operation)
             return None
         try:
             result = await self.async_api_call(operation, method, *args)
             _LOGGER.debug("Fetched data from %s", operation)
             return result
-        except (asyncio.CancelledError, RateLimitException):
+        except (
+            AuthException,
+            AuthRequiredException,
+            RateLimitException,
+            ConfigEntryAuthFailed,
+            UpdateFailed,
+        ):
             raise
         except Exception as err:
             helpers.log_api_exception(
@@ -3398,14 +3267,12 @@ class FrankEnergieSettingsCoordinator(FrankEnergieCoordinator):
             contracts = known_site_contracts(result[DATA_DELIVERY_SITE]) or set()
             self.user_electricity_enabled = "ELECTRICITY" in contracts
             self.user_gas_enabled = "GAS" in contracts
-            result[DATA_TOKEN_EXPIRES_AT] = _get_token_expires_at(self.api)
-            result[DATA_REFRESH_TOKEN_EXPIRES_AT] = _get_refresh_token_expires_at(
-                self.api
-            )
+            result[DATA_TOKEN_EXPIRES_AT] = self.api.token_expires_at
+            result[DATA_REFRESH_TOKEN_EXPIRES_AT] = self.api.refresh_token_expires_at
             return result
         except Exception as err:
             await self._handle_fetch_exceptions(err)
-            raise UpdateFailed(f"Failed to fetch settings data: {err}") from err
+            raise UpdateFailed("Failed to fetch Frank Energie settings") from None
 
 
 class FrankEnergiePriceCoordinator(FrankEnergieCoordinator):
@@ -4285,7 +4152,12 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
 
         async def _update() -> None:
             applied = bool(
-                await self.api.smart_battery_update_settings(battery_id, settings)
+                await self.async_api_call(
+                    "smart_battery_update_settings",
+                    self.api.smart_battery_update_settings,
+                    battery_id,
+                    settings,
+                )
             )
             if applied:
                 self.invalidate_battery_settings(battery_id)
@@ -4351,12 +4223,21 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
             return False, None, None
 
         try:
-            settings = await self.api.smart_battery_settings(battery.id)
-        except (AuthException, AuthRequiredException):
+            settings = await self.async_api_call(
+                "smart_battery_settings", self.api.smart_battery_settings, battery.id
+            )
+        except (
+            AuthException,
+            AuthRequiredException,
+            ConfigEntryAuthFailed,
+            UpdateFailed,
+        ):
             raise
         except Exception as err:
-            # Same authentication shape that ``_handle_fetch_exceptions`` handles.
-            if isinstance(err, RequestException) and str(err).startswith("user-error:"):
+            if isinstance(err, RequestException) and str(err) in {
+                "user-error:auth-not-authorised",
+                "user-error:auth-required",
+            }:
                 raise
             # Deliberately not ``_handle_dynamic_fetch_error``: it re-raises
             # network errors on the first refresh, and settings must never fail
@@ -5367,7 +5248,7 @@ class FrankEnergieInvoiceCoordinator(FrankEnergieStatisticsCoordinator):
 
 
 class FrankEnergieBatterySessionCoordinator(
-    DataUpdateCoordinator[SmartBatterySessions | None]
+    FrankEnergieApiCoordinator[SmartBatterySessions | None]
 ):
     """
     Coordinator to fetch smart battery session data from Frank Energie.
@@ -5395,8 +5276,6 @@ class FrankEnergieBatterySessionCoordinator(
             inventory: The site's battery coordinator, when available.
             daily: Shared one-day results for this site, when configured.
         """
-        self.api = api
-        self.rate_limits = get_rate_limit_state(hass, config_entry)
         self.site_reference = config_entry.data.get("site_reference")
         self.device_id = device_id
         self._inventory = inventory
@@ -5408,6 +5287,7 @@ class FrankEnergieBatterySessionCoordinator(
             hass,
             _LOGGER,
             name="Frank Energie Battery Sessions",
+            api=api,
             update_interval=timedelta(
                 minutes=config_entry.options.get(
                     CONF_INTERVAL_BATTERY_SESSIONS, DEFAULT_INTERVAL_BATTERY_SESSIONS
@@ -5428,7 +5308,7 @@ class FrankEnergieBatterySessionCoordinator(
 
     async def _async_update_data(self) -> SmartBatterySessions | None:
         """Fetch and verify the selected range once for this battery."""
-        if not self.api.is_authenticated:
+        if not self.account_configured:
             raise UpdateFailed("API client is not authenticated.")
         if not self.device_id:
             raise UpdateFailed("No device ID provided for smart battery sessions.")
@@ -5456,21 +5336,13 @@ class FrankEnergieBatterySessionCoordinator(
         if self._daily is not None and self._daily.covers(period):
             return await self._daily.async_report(self.device_id, period)
         try:
-            return await self.rate_limits.async_call(
+            return await self.async_api_call(
                 "smart_battery_sessions",
-                lambda: self.api.smart_battery_sessions(
-                    self.device_id, period.start_date, period.end_date
-                ),
+                self.api.smart_battery_sessions,
+                self.device_id,
+                period.start_date,
+                period.end_date,
             )
-        except AuthException as ex:
-            try:
-                await self.rate_limits.async_call("renew_token", self.api.renew_token)
-            except RateLimitException as err:
-                raise rate_limit_update_failed(err, self.update_interval) from err
-            raise UpdateFailed(
-                "Authentication failed and token was renewed. Retry update."
-            ) from ex
-
         except RateLimitException as ex:
             raise rate_limit_update_failed(ex, self.update_interval) from ex
 

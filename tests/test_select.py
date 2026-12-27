@@ -3,6 +3,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+from python_frank_energie import FrankEnergie
 from python_frank_energie.domain import (
     SmartBatteryImbalanceStrategy,
     SmartBatteryMode,
@@ -608,7 +609,9 @@ async def test_battery_change_during_maintenance_invalidates_only_its_insights(
     freezer.move_to("2026-11-05T00:02:00Z")
     fetched = datetime(2026, 11, 4, 23, 58, tzinfo=UTC)
     entry = config_entry_with_site
-    api = AsyncMock()
+    api = AsyncMock(spec=FrankEnergie)
+    api.is_authenticated = True
+    api.validate_authentication.return_value = True
     api.smart_battery_update_settings.side_effect = [False, True]
     settings = FrankEnergieSettingsCoordinator(hass, entry, api)
     coordinator = FrankEnergieBatteryCoordinator(hass, entry, api, settings)

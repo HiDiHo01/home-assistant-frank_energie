@@ -366,6 +366,7 @@ async def test_setup_entry_auth_failure(
     with patch("custom_components.frank_energie.FrankEnergie") as mock_api:
         api_instance = mock_api.return_value
         api_instance.is_authenticated = True
+        api_instance.validate_authentication = AsyncMock(return_value=True)
         api_instance.UserSites = AsyncMock(side_effect=Exception("Not authorized"))
         api_instance.login = AsyncMock(side_effect=Exception("Token renewal failed"))
 
@@ -634,6 +635,7 @@ async def test_setup_entry_recovery_via_renew(
         api_instance = mock_api.return_value
         api_instance.__aenter__.return_value = api_instance
         api_instance.is_authenticated = True
+        api_instance.validate_authentication = AsyncMock(return_value=True)
         # Smart HVAC is fetched during authenticated setup on current main.
         api_instance.smart_hvacs = AsyncMock(return_value=[])
         api_instance.smart_hvac_connect_requests = AsyncMock(return_value=[])
@@ -718,6 +720,7 @@ async def test_setup_entry_recovery_via_login(
         api_instance = mock_api.return_value
         api_instance.__aenter__.return_value = api_instance
         api_instance.is_authenticated = True
+        api_instance.validate_authentication = AsyncMock(return_value=True)
         # Smart HVAC is fetched during authenticated setup on current main.
         api_instance.smart_hvacs = AsyncMock(return_value=[])
         api_instance.smart_hvac_connect_requests = AsyncMock(return_value=[])
@@ -805,6 +808,7 @@ async def test_setup_entry_restores_title(
         api_instance = mock_api.return_value
         api_instance.__aenter__.return_value = api_instance
         api_instance.is_authenticated = True
+        api_instance.validate_authentication = AsyncMock(return_value=True)
         # Smart HVAC is fetched during authenticated setup on current main.
         api_instance.smart_hvacs = AsyncMock(return_value=[])
         api_instance.smart_hvac_connect_requests = AsyncMock(return_value=[])

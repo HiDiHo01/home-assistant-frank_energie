@@ -20,6 +20,20 @@ Keep the API library responsible for GraphQL transport, authentication, parsing,
 5. Verify cache aging and response ordering; a fallback must not be labeled live/current, and an old request must not overwrite newer data.
 6. For price-related fixes, verify hourly/quarter-hour resolution, PT15M/PT60M effective dates, negative prices, UTC versus Amsterdam local dates, and DST days.
 
+## Token rotation and account recovery
+
+- Exercise the pinned SDK at the HTTP boundary with synthetic expiring
+  credentials. Check stored tokens after a successful renewal, a failed
+  follow-up request and construction of a fresh client from entry data.
+- Use the shared request path in
+  [api_coordinator.py](../../../custom_components/frank_energie/api_coordinator.py).
+  The SDK can clear authentication on refresh rejection. Preserve the
+  distinction between that state and a public-only entry.
+- Check concurrent settings reads, setup retries, independent public prices,
+  silent login and the actual Home Assistant reauth flow. Verify that a
+  denied mutation is never replayed. See the
+  [recovery tests](../../../tests/test_auth_recovery.py).
+
 ## Concurrent price-source cancellation (PR #516)
 
 - Pass a callable that creates the request coroutine only inside its owning
@@ -166,7 +180,8 @@ When the settings coordinator fetches `api.me(site_reference)` as an
 optional Smart HVAC request, preserve already-valid `api.user()` data
 on expected network, request, timeout, or optional `AuthException`
 failures. Do not swallow `asyncio.CancelledError` or
-`AuthRequiredException`, which must trigger Home Assistant reauthentication.
+`AuthRequiredException`. Route lost sessions through account recovery before
+requesting Home Assistant reauthentication.
 Regression-test that optional `AuthException` keeps Smart Charging/Smart
 Trading data while avoiding sensitive exception logs. Never log raw upstream
 payloads, personal identifiers, GraphQL variables or tokens.

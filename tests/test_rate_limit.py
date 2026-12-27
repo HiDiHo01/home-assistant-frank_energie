@@ -605,7 +605,7 @@ async def test_silent_login_throttle_is_temporary(
     rate_api.renew_token.side_effect = AuthException("expired")
     rate_api.login.side_effect = RateLimitException("Login", retry_after=120)
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="test password",
     ):
         with pytest.raises(RateLimitException):
@@ -638,7 +638,7 @@ async def test_successful_silent_login_preserves_entry_configuration(
         authToken="replacement access token", refreshToken="replacement refresh token"
     )
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="decrypted password",
     ):
         await settings._try_renew_token()
@@ -676,7 +676,7 @@ async def test_silent_login_authentication_failure_preserves_saved_state(
     decrypted_password = "" if failure == "empty_password" else "test password"
     with (
         patch(
-            "custom_components.frank_energie.coordinator.decrypt_password",
+            "custom_components.frank_energie.api_coordinator.decrypt_password",
             return_value=decrypted_password,
         ),
         pytest.raises(ConfigEntryAuthFailed) as raised,
@@ -713,7 +713,7 @@ async def test_unexpected_silent_login_failure_remains_temporary(
         rate_api.login.side_effect = unexpected_error
     with (
         patch(
-            "custom_components.frank_energie.coordinator.decrypt_password",
+            "custom_components.frank_energie.api_coordinator.decrypt_password",
             return_value="test password",
             side_effect=unexpected_error if failure_source == "decryption" else None,
         ),
@@ -954,7 +954,7 @@ async def test_setup_throttling_is_temporary_and_respects_reload(
             "UserSites", retry_after=120
         )
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="test password",
     ):
         assert not await hass.config_entries.async_setup(rate_entry.entry_id)

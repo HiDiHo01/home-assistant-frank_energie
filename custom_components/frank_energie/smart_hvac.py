@@ -14,7 +14,6 @@ from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from python_frank_energie import FrankEnergie
 from python_frank_energie.exceptions import (
     AuthRequiredException,
@@ -24,6 +23,7 @@ from python_frank_energie.exceptions import (
 )
 from python_frank_energie.models import SmartHvacDevice, SmartHvacSummary
 
+from .api_coordinator import FrankEnergieApiCoordinator
 from .const import DATA_USER
 from .coordinator import FrankEnergieData
 from .device_inventory import RegistryDeviceInventory, smart_hvac_device_identifier
@@ -73,7 +73,7 @@ class _ReadResult[T]:
     skipped: bool = False
 
 
-class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
+class FrankEnergieSmartHvacCoordinator(FrankEnergieApiCoordinator[SmartHvacData]):
     """Poll read-only HVAC endpoints for a single authenticated config entry."""
 
     def __init__(
@@ -88,6 +88,7 @@ class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
             hass,
             _LOGGER,
             config_entry=entry,
+            api=api,
             name="Frank Energie Smart Heating",
             update_interval=_UPDATE_INTERVAL,
             always_update=False,
@@ -95,7 +96,6 @@ class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
         self.data = SmartHvacData()
         self.site_reference = site_reference
         self.verified_inventory_ids: set[str] | None = None
-        self._api = api
         self._retry_at = 0.0
         self._inventory_fetched_this_refresh = False
         self._inventory_refresh_listeners: set[Callable[[], None]] = set()
@@ -141,7 +141,9 @@ class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
             return _ReadResult(skipped=True)
         try:
             async with asyncio.timeout(_REQUEST_TIMEOUT):
-                return _ReadResult(await method(*args), fetched=True)
+                return _ReadResult(
+                    await self.async_api_call(None, method, *args), fetched=True
+                )
         except (AuthRequiredException, RefreshTokenInvalidException):
             raise ConfigEntryAuthFailed(
                 "Frank Energie authentication is required"
@@ -221,19 +223,19 @@ class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
         """
         self.verified_inventory_ids = None
         self._inventory_fetched_this_refresh = False
-        if not self._api.is_authenticated:
+        if not self.account_configured:
             return SmartHvacData()
         if self._requests_paused():
             return self.data
 
         inventory = await self._async_read(
-            "inventory", self._api.smart_hvacs, self.site_reference
+            "inventory", self.api.smart_hvacs, self.site_reference
         )
         self._inventory_fetched_this_refresh = (
             inventory.fetched and inventory.value is not None
         )
         requests = await self._async_read(
-            "connection requests", self._api.smart_hvac_connect_requests
+            "connection requests", self.api.smart_hvac_connect_requests
         )
         devices = None
         if inventory.value is not None:
@@ -246,7 +248,7 @@ class FrankEnergieSmartHvacCoordinator(DataUpdateCoordinator[SmartHvacData]):
         stale_summaries: set[str] = set()
         for device_id in devices or {}:
             summary = await self._async_read(
-                "device summary", self._api.smart_hvac_summary, device_id
+                "device summary", self.api.smart_hvac_summary, device_id
             )
             if summary.fetched:
                 summaries[device_id] = summary.value
