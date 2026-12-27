@@ -229,7 +229,9 @@ are missing, unusable or explicitly rejected.
 During a temporary authentication outage, account data may be unavailable.
 The coordinators share a retry delay for that entry. It starts at 24–30
 seconds, doubles after consecutive failures and caps at 15 minutes.
-Server rate limits still apply. Public price requests can continue without
+Verifying a replacement login for the same entry clears this local delay.
+Changing only polling intervals leaves it in place. Server rate limits
+still apply. Public price requests can continue without
 account credentials while the integration is loaded. A failed initial setup
 uses Home Assistant's setup retry mechanism.
 

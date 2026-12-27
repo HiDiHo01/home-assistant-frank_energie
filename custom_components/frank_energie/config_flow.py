@@ -796,6 +796,8 @@ class ConfigFlow(config_entries.ConfigFlow):
             updated_data.pop("site_title", None)
             updated_data.pop("site_titles", None)
 
+            # Home Assistant can start the reload inside the update helper.
+            self._get_rate_limits().authentication_succeeded()
             return self.async_update_reload_and_abort(
                 self._reauth_entry,
                 data=updated_data,
@@ -1069,10 +1071,11 @@ class FrankEnergieOptionsFlowHandler(config_entries.OptionsFlow):
             )
 
             try:
+                rate_limits = get_rate_limit_state(self.hass, entry)
                 async with FrankEnergie(
                     clientsession=async_get_clientsession(self.hass)
                 ) as api:
-                    auth = await get_rate_limit_state(self.hass, entry).async_call(
+                    auth = await rate_limits.async_call(
                         "login",
                         lambda: api.login(
                             user_input[CONF_USERNAME], password_to_validate
@@ -1101,6 +1104,7 @@ class FrankEnergieOptionsFlowHandler(config_entries.OptionsFlow):
                 updated_data.pop(CONF_PASSWORD, None)
 
                 self.hass.config_entries.async_update_entry(entry, data=updated_data)
+                rate_limits.authentication_succeeded()
 
                 return self.async_create_entry(title=entry.title, data=options)
 

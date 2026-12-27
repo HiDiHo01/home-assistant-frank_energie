@@ -10,7 +10,11 @@ import jwt
 import pytest
 from aiohttp import ClientConnectionError
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    ConfigEntryState,
+)
 from homeassistant.const import (
     CONF_ACCESS_TOKEN,
     CONF_PASSWORD,
@@ -18,6 +22,7 @@ from homeassistant.const import (
     CONF_USERNAME,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -372,6 +377,62 @@ async def test_transient_authentication_recovers_on_a_later_poll(
     assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
     assert _operations(aioclient_mock).count("RenewToken") == (1 if login else 2)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("source", [SOURCE_RECONFIGURE, SOURCE_REAUTH, "options"])
+async def test_verified_login_clears_only_local_backoff(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+) -> None:
+    """Use a verified replacement immediately while respecting provider cooldowns."""
+    settings = _settings(hass, entry)
+    invoices = AsyncMock(side_effect=RateLimitException("Invoices", retry_after=120))
+    with pytest.raises(RateLimitException):
+        await settings.rate_limits.async_call("invoices", invoices)
+    pair = {"authToken": _token(1), "refreshToken": _token(48)}
+    _respond(aioclient_mock, 503, {"data": {"login": pair}}, _SITES, _SITES)
+    with pytest.raises(AuthenticationUnavailable):
+        await settings._fetch_user_sites()
+    with pytest.raises(AuthenticationUnavailable):
+        settings.rate_limits.check_authentication_backoff()
+
+    credentials = {
+        CONF_USERNAME: entry.options[CONF_USERNAME],
+        CONF_PASSWORD: "updated",
+    }
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        if source == "options":
+            manager = hass.config_entries.options
+            form = await manager.async_init(entry.entry_id)
+        else:
+            manager = hass.config_entries.flow
+            form = await manager.async_init(
+                DOMAIN, context={"source": source, "entry_id": entry.entry_id}
+            )
+        result = await manager.async_configure(form["flow_id"], credentials)
+        await hass.async_block_till_done()
+
+    assert result["type"] is (
+        FlowResultType.CREATE_ENTRY if source == "options" else FlowResultType.ABORT
+    )
+    assert entry.data[CONF_TOKEN] == pair["refreshToken"]
+    replacement = _settings(hass, entry)
+    sites = await replacement._fetch_user_sites()
+    assert sites is not None
+    assert sites.reference == "site-1"
+    assert _operations(aioclient_mock) == [
+        "RenewToken",
+        "Login",
+        "UserSites",
+        "UserSites",
+    ]
+    with pytest.raises(RateLimitException) as limited:
+        await replacement.rate_limits.async_call("invoices", invoices)
+    assert limited.value.retry_after == 120
+    invoices.assert_awaited_once()
 
 
 @pytest.mark.parametrize("login", [False, True])

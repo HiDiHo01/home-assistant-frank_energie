@@ -31,6 +31,10 @@ from python_frank_energie.models import UserSites
 from custom_components.frank_energie.const import DOMAIN
 from custom_components.frank_energie.exceptions import EncryptionError
 from custom_components.frank_energie.helpers import decrypt_password, encrypt_password
+from custom_components.frank_energie.rate_limit import (
+    AuthenticationUnavailable,
+    get_rate_limit_state,
+)
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -645,7 +649,9 @@ async def test_polling_settings_update_without_credential_verification(
     provider_api: MagicMock,
     include_blank_password: bool,
 ) -> None:
-    """Save polling changes offline without changing credentials or site identity."""
+    """Keep the saved login and its retry delay when only polling settings change."""
+    limits = get_rate_limit_state(hass, reconfigure_entry)
+    limits.defer_authentication()
     original_data = dict(reconfigure_entry.data)
     original_options = dict(reconfigure_entry.options)
     provider_api.login.side_effect = ConnectionException("login unavailable")
@@ -665,6 +671,8 @@ async def test_polling_settings_update_without_credential_verification(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert reconfigure_entry.options["interval_settings"] == 24
+    with pytest.raises(AuthenticationUnavailable):
+        limits.check_authentication_backoff()
     for key, value in original_options.items():
         if key != "interval_settings":
             assert reconfigure_entry.options[key] == value
@@ -681,6 +689,8 @@ async def test_options_credentials_cannot_bypass_site_ownership(
     username: str,
 ) -> None:
     """Require the same configured site when the options form changes credentials."""
+    limits = get_rate_limit_state(hass, reconfigure_entry)
+    limits.defer_authentication()
     original_data = dict(reconfigure_entry.data)
     original_options = dict(reconfigure_entry.options)
     provider_api.UserSites.return_value = _user_sites("unrelated-site")
@@ -692,6 +702,8 @@ async def test_options_credentials_cannot_bypass_site_ownership(
 
     assert rejected["type"] is FlowResultType.FORM
     assert rejected["errors"] == {"base": "wrong_account"}
+    with pytest.raises(AuthenticationUnavailable):
+        limits.check_authentication_backoff()
     assert dict(reconfigure_entry.data) == original_data
     assert dict(reconfigure_entry.options) == original_options
 
