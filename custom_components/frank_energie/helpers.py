@@ -304,8 +304,8 @@ def decrypt_password(hass: HomeAssistant, password: str) -> str | None:
 
 def preserve_legacy_credentials(
     hass: HomeAssistant, entry: ConfigEntry, options: dict[str, object]
-) -> None:
-    """Fill missing login options from legacy data, encrypting plaintext passwords."""
+) -> bool:
+    """Fill missing login options and report whether data credentials can be removed."""
     saved_password = entry.data.get(CONF_PASSWORD)
     if (
         not options.get(CONF_PASSWORD)
@@ -313,11 +313,15 @@ def preserve_legacy_credentials(
         and saved_password
     ):
         plaintext = decrypt_password(hass, saved_password)
-        options[CONF_PASSWORD] = (
-            encrypt_password(hass, plaintext)
-            if plaintext is not None
-            else saved_password
-        )
+        try:
+            options[CONF_PASSWORD] = (
+                encrypt_password(hass, plaintext)
+                if plaintext is not None
+                else saved_password
+            )
+        except EncryptionError:
+            # Keep credentials in data. Interval edits and token saves can proceed.
+            return False
     saved_username = entry.data.get(CONF_USERNAME)
     if (
         not options.get(CONF_USERNAME)
@@ -325,6 +329,7 @@ def preserve_legacy_credentials(
         and saved_username
     ):
         options[CONF_USERNAME] = saved_username
+    return True
 
 
 def device_translation_key(service_name: str) -> str:

@@ -29,6 +29,7 @@ from python_frank_energie.exceptions import (
 from python_frank_energie.models import UserSites
 
 from custom_components.frank_energie.const import DOMAIN
+from custom_components.frank_energie.exceptions import EncryptionError
 from custom_components.frank_energie.helpers import decrypt_password, encrypt_password
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -550,6 +551,35 @@ async def test_missing_site_inventory_does_not_replace_credentials(
     assert dict(reconfigure_entry.data) == original_data
     assert dict(reconfigure_entry.options) == original_options
     reload_entry.assert_not_awaited()
+
+
+async def test_interval_save_defers_login_migration_without_key(
+    hass: HomeAssistant,
+    reconfigure_entry: MockConfigEntry,
+    provider_api: MagicMock,
+) -> None:
+    """Allow offline interval updates without copying a plaintext password."""
+    original = dict(reconfigure_entry.data)
+    hass.config_entries.async_update_entry(reconfigure_entry, options={})
+    result = await hass.config_entries.options.async_init(reconfigure_entry.entry_id)
+    with patch(
+        "custom_components.frank_energie.helpers._get_fernet_key",
+        side_effect=EncryptionError("Missing instance key"),
+    ):
+        saved = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: original[CONF_USERNAME],
+                CONF_PASSWORD: "",
+                "interval_settings": 24,
+            },
+        )
+    await hass.async_block_till_done()
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    assert reconfigure_entry.options["interval_settings"] == 24
+    assert CONF_PASSWORD not in reconfigure_entry.options
+    assert dict(reconfigure_entry.data) == original
+    provider_api.login.assert_not_awaited()
 
 
 @pytest.mark.parametrize("legacy_password_is_encrypted", [False, True])

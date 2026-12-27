@@ -25,7 +25,6 @@ from python_frank_energie.exceptions import (
 )
 from python_frank_energie.models import Authentication
 
-from .exceptions import EncryptionError
 from .helpers import decrypt_password, preserve_legacy_credentials
 from .rate_limit import get_rate_limit_state
 
@@ -116,12 +115,7 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
             CONF_TOKEN: refresh,
         }
         options = dict(self.config_entry.options)
-        try:
-            preserve_legacy_credentials(self.hass, self.config_entry, options)
-        except EncryptionError:
-            # Keep the original data until the instance key is available again.
-            self.logger.debug("Deferring migration of legacy Frank Energie credentials")
-        else:
+        if preserve_legacy_credentials(self.hass, self.config_entry, options):
             data.pop(CONF_USERNAME, None)
             data.pop(CONF_PASSWORD, None)
         if options == self.config_entry.options:
