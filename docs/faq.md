@@ -17,6 +17,15 @@ Energy Dashboard History import. See [examples and migration guide](examples.md#
 
 ---
 
+## Why did I receive less than the credit on my Dutch annual statement?
+
+Frank deducts every instalment it invoiced for the supply period, even if
+a direct debit failed. It then uses the credit to pay outstanding invoices
+before transferring the remainder. Check your payment history alongside
+the [worked example](billing.md#what-you-pay-or-receive).
+
+---
+
 ## Why are tomorrow's prices missing?
 
 This is usually expected behavior.
