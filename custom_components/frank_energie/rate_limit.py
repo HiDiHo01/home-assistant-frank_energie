@@ -154,6 +154,16 @@ class FrankEnergieSetupData:
     rate_limits: RateLimitState = field(default_factory=RateLimitState)
 
 
+def login_pending(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Check a previous setup attempt without publishing partial runtime data."""
+    states = hass.data.get(DOMAIN, {}).get(_RATE_LIMIT_STATES, {})
+    state = states.get(entry.entry_id)
+    return (
+        isinstance(state, RateLimitState)
+        and state.login_required_at == entry.modified_at
+    )
+
+
 def get_rate_limit_state(
     hass: HomeAssistant,
     entry: ConfigEntry[FrankEnergieSetupData],

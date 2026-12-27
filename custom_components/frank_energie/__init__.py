@@ -55,7 +55,7 @@ from .exceptions import NoSuitableSitesFoundError
 from .helpers import price_cache_store
 from .rate_limit import (
     FrankEnergieSetupData,
-    get_rate_limit_state,
+    login_pending,
     remove_rate_limit_state,
 )
 from .services import async_setup_services
@@ -393,12 +393,7 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
         # Create API and Coordinators
         _LOGGER.debug("Creating Frank Energie API instance")
         clientsession = async_get_clientsession(self.hass)
-        limits = get_rate_limit_state(self.hass, self.entry)
-        credentials = (
-            {}
-            if limits.login_required_at == self.entry.modified_at
-            else self.entry.data
-        )
+        credentials = {} if login_pending(self.hass, self.entry) else self.entry.data
         api = FrankEnergie(
             clientsession=clientsession,
             auth_token=credentials.get(CONF_ACCESS_TOKEN),
@@ -677,7 +672,7 @@ class FrankEnergieComponent:  # pylint: disable=too-few-public-methods
         }
 
         self.entry.runtime_data = FrankEnergieEntryData(
-            rate_limits=get_rate_limit_state(self.hass, self.entry),
+            rate_limits=settings_coordinator.rate_limits,
             coordinator=price_coordinator,
             settings_coordinator=settings_coordinator,
             price_coordinator=price_coordinator,
