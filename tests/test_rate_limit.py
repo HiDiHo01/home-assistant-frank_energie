@@ -48,6 +48,7 @@ from custom_components.frank_energie.coordinator import (
     FrankEnergieSettingsCoordinator,
     FrankEnergieStatisticsCoordinator,
 )
+from custom_components.frank_energie.helpers import decrypt_password
 from custom_components.frank_energie.rate_limit import (
     RateLimitState,
     get_rate_limit_state,
@@ -626,9 +627,12 @@ async def test_successful_silent_login_preserves_entry_configuration(
     settings: FrankEnergieSettingsCoordinator,
     credential_source: str,
 ) -> None:
-    """Persist replacement tokens and remove legacy plaintext credentials."""
+    """Keep the saved login available across repeated credential rotations."""
     legacy_data = {**rate_entry.data, **USER_INPUT}
     login_options = USER_INPUT if credential_source == "options" else {}
+    if login_options:
+        legacy_data[CONF_USERNAME] = "older@example.invalid"
+        legacy_data[CONF_PASSWORD] = "superseded"
     hass.config_entries.async_update_entry(
         rate_entry, data=legacy_data, options=login_options
     )
@@ -651,7 +655,18 @@ async def test_successful_silent_login_preserves_entry_configuration(
     assert rate_entry.data["site_reference"] == "site-1"
     assert CONF_USERNAME not in rate_entry.data
     assert CONF_PASSWORD not in rate_entry.data
-    assert dict(rate_entry.options) == original_options
+    if credential_source == "options":
+        assert dict(rate_entry.options) == original_options
+    else:
+        assert rate_entry.options[CONF_USERNAME] == USER_INPUT[CONF_USERNAME]
+        saved = rate_entry.options[CONF_PASSWORD]
+        assert saved != USER_INPUT[CONF_PASSWORD]
+        assert decrypt_password(hass, saved) == USER_INPUT[CONF_PASSWORD]
+        await settings._try_renew_token()
+        rate_api.login.assert_awaited_with(
+            USER_INPUT[CONF_USERNAME], USER_INPUT[CONF_PASSWORD]
+        )
+        assert rate_api.login.await_count == 2
     assert not settings._auth_lock.locked()
 
 
@@ -727,6 +742,19 @@ async def test_unexpected_silent_login_failure_remains_temporary(
     assert dict(rate_entry.data) == original_data
     assert dict(rate_entry.options) == original_options
     assert not settings._auth_lock.locked()
+
+
+async def test_optional_hvac_preflight_timeout_keeps_user_settings(
+    settings: FrankEnergieSettingsCoordinator, rate_api: MagicMock
+) -> None:
+    """A timeout preparing the optional Me read leaves the user result intact."""
+    user = SimpleNamespace(smartHvac=None, countryCode="NL", connections=[])
+    rate_api.user.return_value = user
+    rate_api.validate_authentication.side_effect = [True, TimeoutError()]
+    assert await settings._fetch_user_data() is user
+    assert user.smartHvac is None
+    rate_api.me.assert_not_awaited()
+    rate_api.login.assert_not_awaited()
 
 
 async def test_optional_hvac_throttle_keeps_user_settings(

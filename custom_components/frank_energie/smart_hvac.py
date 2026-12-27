@@ -14,6 +14,7 @@ from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from python_frank_energie import FrankEnergie
 from python_frank_energie.exceptions import (
     AuthRequiredException,
@@ -164,7 +165,13 @@ class FrankEnergieSmartHvacCoordinator(FrankEnergieApiCoordinator[SmartHvacData]
                 _UPDATE_INTERVAL.total_seconds(), provider_delay
             )
             _LOGGER.debug("Smart Heating rate limited while fetching %s", operation)
-        except (FrankEnergieException, ClientError, TimeoutError, JSONDecodeError):
+        except (
+            FrankEnergieException,
+            ClientError,
+            TimeoutError,
+            JSONDecodeError,
+            UpdateFailed,
+        ):
             _LOGGER.debug("Smart Heating data unavailable for %s", operation)
         return _ReadResult()
 

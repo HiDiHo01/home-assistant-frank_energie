@@ -21,12 +21,14 @@ from homeassistant.helpers.icon import async_get_icons
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 from python_frank_energie.exceptions import (
+    AuthException,
     AuthRequiredException,
     RateLimitException,
     RefreshTokenInvalidException,
     RequestException,
 )
 from python_frank_energie.models import (
+    Authentication,
     Me,
     SmartHvacConnectRequest,
     SmartHvacDevice,
@@ -1006,6 +1008,30 @@ async def test_hvac_anonymous_entry(
     entry = await frank_energie_setup()
     assert entry.runtime_data.smart_hvac_coordinator is None
     assert _service_entities(hass, entry) == []
+
+
+async def test_hvac_recovered_summary_preserves_other_reads(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """A recovered authentication error affects only the denied device summary."""
+    coordinator = FrankEnergieSmartHvacCoordinator(hass, _entry(hass), api, "test-site")
+    api.smart_hvacs.return_value = [
+        _equipment("first", "Model A"),
+        _equipment("second", "Model B"),
+    ]
+    summary = SmartHvacSummary(steering_status="ACTIVE")
+    api.smart_hvac_summary.side_effect = [AuthException("expired"), summary]
+    api.renew_token.return_value = Authentication(
+        authToken="new-access", refreshToken="new-refresh", version=None
+    )
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.data.devices_fetched
+    assert coordinator.data.requests_fetched
+    assert coordinator.data.requests == ()
+    assert coordinator.data.summaries == {"second": summary}
+    assert api.smart_hvac_summary.await_args_list == [call("first"), call("second")]
+    api.renew_token.assert_awaited_once()
 
 
 async def test_hvac_rate_limit_preserves_other_reads(

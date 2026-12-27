@@ -1418,6 +1418,7 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
             FrankEnergieException,
             ClientError,
             TimeoutError,
+            UpdateFailed,
         ):
             _LOGGER.debug("UserSmartHvac status is unavailable for this site")
         else:
@@ -1500,7 +1501,10 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
             _LOGGER.debug("Contract price resolution state rate limited: %s", err)
             return self._api_resolution_state
         except ConfigEntryAuthFailed:
-            raise
+            # Price polling can still publish public data. Core deduplicates
+            # reauth flows for this entry, including simultaneous price reads.
+            self.config_entry.async_start_reauth(self.hass)
+            return None
         except AuthenticationUnavailable:
             return self._api_resolution_state
         except Exception as err:
@@ -2436,7 +2440,9 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 resolution=self.resolution,
             )
 
-        except AuthenticationUnavailable:
+        except (ConfigEntryAuthFailed, UpdateFailed) as err:
+            if isinstance(err, ConfigEntryAuthFailed):
+                self.config_entry.async_start_reauth(self.hass)
             return await self._fetch_public_prices_unauthenticated(
                 start_date, end_date, country_code
             )
@@ -2502,7 +2508,10 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 end_date,
             )
 
-        except AuthenticationUnavailable:
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            return None
+        except UpdateFailed:
             return None
         except RequestException as ex:
             if not _is_no_market_prices_error(ex):

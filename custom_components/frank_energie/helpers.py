@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet, InvalidToken  # type: ignore[import]
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -299,6 +300,31 @@ def decrypt_password(hass: HomeAssistant, password: str) -> str | None:
             _LOGGER.warning("Failed to decrypt stored password: %s", ex)
             return None
     return password
+
+
+def preserve_legacy_credentials(
+    hass: HomeAssistant, entry: ConfigEntry, options: dict[str, object]
+) -> None:
+    """Fill missing login options from legacy data, encrypting plaintext passwords."""
+    saved_password = entry.data.get(CONF_PASSWORD)
+    if (
+        not options.get(CONF_PASSWORD)
+        and isinstance(saved_password, str)
+        and saved_password
+    ):
+        plaintext = decrypt_password(hass, saved_password)
+        options[CONF_PASSWORD] = (
+            encrypt_password(hass, plaintext)
+            if plaintext is not None
+            else saved_password
+        )
+    saved_username = entry.data.get(CONF_USERNAME)
+    if (
+        not options.get(CONF_USERNAME)
+        and isinstance(saved_username, str)
+        and saved_username
+    ):
+        options[CONF_USERNAME] = saved_username
 
 
 def device_translation_key(service_name: str) -> str:
