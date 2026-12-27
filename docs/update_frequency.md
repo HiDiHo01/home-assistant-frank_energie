@@ -24,8 +24,9 @@ resources and config entries keep their own schedules. Authentication cooldowns
 are shared by the affected entry's authenticated polls, without discarding
 tokens or requesting new credentials.
 
-Without a retry hint, normal polling applies; the integration does not guess a
-provider quota or immediately retry a failed request. A zero delay permits the
+Without a retry hint, normal resource polling applies. Automatic login and
+renewal use the [shared authentication delay](#authenticated-data) to prevent
+other coordinators from immediately repeating the request. A zero delay permits the
 next explicit attempt and does not accelerate automatic polling. Cooldowns are
 in memory and survive entry reloads within the running Home Assistant process.
 

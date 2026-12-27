@@ -4151,6 +4151,7 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
         outcome: list[bool] = []
 
         async def _update() -> None:
+            """Send this queued change once and invalidate its cached settings."""
             applied = bool(
                 await self.async_api_call(
                     "smart_battery_update_settings",

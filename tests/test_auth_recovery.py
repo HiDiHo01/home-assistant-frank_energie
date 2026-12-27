@@ -1,6 +1,7 @@
 """Exercise credential rotation through real SDK requests and Home Assistant entries."""
 
 import asyncio
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from secrets import token_bytes
 from unittest.mock import AsyncMock, patch
@@ -35,7 +36,7 @@ from python_frank_energie.exceptions import (
 )
 from yarl import URL
 
-from custom_components.frank_energie.const import DATA_USER, DATA_USER_SITES, DOMAIN
+from custom_components.frank_energie.const import DOMAIN
 from custom_components.frank_energie.coordinator import (
     FrankEnergieBatterySessionCoordinator,
     FrankEnergieSettingsCoordinator,
@@ -90,7 +91,7 @@ def _settings(
 
 def _respond(
     mock: AiohttpClientMocker,
-    *responses: dict[str, object] | Exception | int | AiohttpClientMockResponse,
+    *responses: Mapping[str, object] | Exception | int | AiohttpClientMockResponse,
 ) -> None:
     """Supply ordered provider responses without mocking SDK credential transitions."""
     queue = iter(responses)
@@ -140,10 +141,14 @@ async def test_implicit_renewal_survives_restart(
         with pytest.raises(FrankEnergieException):
             await settings._fetch_user_sites()
     else:
-        assert (await settings._fetch_user_sites()).reference == "site-1"
+        sites = await settings._fetch_user_sites()
+        assert sites is not None
+        assert sites.reference == "site-1"
     assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
-    assert (await _settings(hass, entry)._fetch_user_sites()).reference == "site-1"
+    restarted = await _settings(hass, entry)._fetch_user_sites()
+    assert restarted is not None
+    assert restarted.reference == "site-1"
     assert _operations(aioclient_mock) == ["RenewToken", "UserSites", "UserSites"]
 
 
@@ -156,12 +161,15 @@ async def test_rejected_refresh_restores_polling(
     _respond(aioclient_mock, _REJECTED, {"data": {"login": pair}}, _SITES, _SITES)
     options = dict(entry.options)
     sites = await settings._fetch_user_sites()
-    assert sites is not None and sites.reference == "site-1"
+    assert sites is not None
+    assert sites.reference == "site-1"
     assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
     assert entry.data["site_reference"] == "site-1"
     assert dict(entry.options) == options
-    assert (await _settings(hass, entry)._fetch_user_sites()).reference == "site-1"
+    restarted = await _settings(hass, entry)._fetch_user_sites()
+    assert restarted is not None
+    assert restarted.reference == "site-1"
     assert _operations(aioclient_mock) == [
         "RenewToken",
         "Login",
@@ -182,8 +190,12 @@ async def test_settings_share_one_silent_login(
     )
     await settings.async_refresh()
     assert settings.last_update_success
-    assert settings.data[DATA_USER_SITES].reference == "site-1"
-    assert settings.data[DATA_USER].countryCode == "NL"
+    sites = settings.data["user_sites"]
+    user = settings.data["user"]
+    assert sites is not None
+    assert sites.reference == "site-1"
+    assert user is not None
+    assert user.countryCode == "NL"
     assert _operations(aioclient_mock).count("Login") == 1
     assert _operations(aioclient_mock).count("RenewToken") == 1
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
@@ -268,6 +280,7 @@ async def test_transient_authentication_recovers_on_a_later_poll(
     )
     with pytest.raises(AuthenticationUnavailable) as failure:
         await settings._fetch_user_data()
+    assert failure.value.retry_after is not None
     assert 24 <= failure.value.retry_after <= 30
     with pytest.raises(AuthenticationUnavailable):
         await settings._fetch_authenticated(settings.api.UserSites)
@@ -278,7 +291,8 @@ async def test_transient_authentication_recovers_on_a_later_poll(
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     freezer.tick(timedelta(seconds=31))
     sites = await settings._fetch_user_sites()
-    assert sites is not None and sites.reference == "site-1"
+    assert sites is not None
+    assert sites.reference == "site-1"
     assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
     assert _operations(aioclient_mock).count("RenewToken") == (1 if login else 2)
@@ -306,13 +320,16 @@ async def test_provider_cooldown_shared_with_battery_sessions(
     )
     with pytest.raises(UpdateFailed) as failure:
         await battery._async_update_data()
+    assert failure.value.retry_after is not None
     assert failure.value.retry_after >= 120
     freezer.tick(timedelta(seconds=119))
     with pytest.raises(RateLimitException):
         await settings._fetch_user_sites()
     assert aioclient_mock.call_count == len(start) + 1
     freezer.tick(timedelta(seconds=2))
-    assert (await settings._fetch_user_sites()).reference == "site-1"
+    sites = await settings._fetch_user_sites()
+    assert sites is not None
+    assert sites.reference == "site-1"
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
 
 
@@ -327,7 +344,8 @@ async def test_public_prices_during_authentication_outage(
     public, account = await settings._fetch_price_sources(
         date(2026, 12, 26), date(2026, 12, 27), "NL"
     )
-    assert public is not None and len(public.electricity.all) == 24
+    assert public is not None
+    assert len(public.electricity.all) == 24
     assert account is None
     assert _operations(aioclient_mock) == ["RenewToken", "MarketPrices"]
     assert "Authorization" not in aioclient_mock.mock_calls[-1][3]
@@ -454,12 +472,13 @@ async def test_entry_outage_and_token_rotation_are_isolated(
         {"data": {"renewToken": pair}},
         {"data": {"userSites": [{"reference": "site-2"}]}},
     )
+    first = _settings(hass, entry)
     with pytest.raises(AuthenticationUnavailable):
-        await _settings(hass, entry)._fetch_user_sites()
+        await first._fetch_user_sites()
     second = _settings(hass, other)
-    assert (
-        await second._fetch_authenticated(second.api.UserSites)
-    ).reference == "site-2"
+    sites = await second._fetch_authenticated(second.api.UserSites)
+    assert sites is not None
+    assert sites.reference == "site-2"
     assert other.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert other.data[CONF_TOKEN] == pair["refreshToken"]
     assert dict(entry.data) == original
@@ -489,3 +508,27 @@ async def test_header_rotation_after_preflight_is_saved_on_failure(
     assert _operations(aioclient_mock) == ["RenewToken", "UserSites"]
     assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
     assert entry.data[CONF_TOKEN] == pair["refreshToken"]
+
+
+async def test_authentication_throttle_without_retry_after_uses_shared_backoff(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Retain the typed 429 and progressively space automatic recovery attempts."""
+    settings = _settings(hass, entry)
+    throttle = AiohttpClientMockResponse("POST", URL(FrankEnergie.DATA_URL), status=429)
+    _respond(aioclient_mock, throttle, TimeoutError())
+    with pytest.raises(RateLimitException) as limited:
+        await settings._fetch_user_sites()
+    assert limited.value.retry_after is None
+    with pytest.raises(AuthenticationUnavailable):
+        await settings._fetch_user_data()
+    assert _operations(aioclient_mock) == ["RenewToken"]
+    freezer.tick(timedelta(seconds=31))
+    with pytest.raises(AuthenticationUnavailable) as failed:
+        await settings._fetch_user_sites()
+    assert failed.value.retry_after is not None
+    assert 48 <= failed.value.retry_after <= 60
+    assert _operations(aioclient_mock) == ["RenewToken", "RenewToken"]

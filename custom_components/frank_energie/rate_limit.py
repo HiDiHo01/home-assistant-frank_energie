@@ -52,11 +52,21 @@ class RateLimitState:
                 "Authentication temporarily unavailable", retry_after=remaining
             )
 
-    def defer_authentication(self) -> AuthenticationUnavailable:
+    def _schedule_authentication_retry(self) -> float:
         """Back off transient auth failures with jitter, capped at fifteen minutes."""
         delay = uniform(self._auth_delay * 0.8, self._auth_delay)
         self._auth_retry_at = monotonic() + delay
         self._auth_delay = min(self._auth_delay * 2, 900.0)
+        return delay
+
+    def defer_unhinted_authentication(self, error: RateLimitException) -> None:
+        """Keep sibling polls from immediately repeating an unhinted auth throttle."""
+        if error.retry_after is None:
+            self._schedule_authentication_retry()
+
+    def defer_authentication(self) -> AuthenticationUnavailable:
+        """Return the shared retry deadline as a temporary coordinator failure."""
+        delay = self._schedule_authentication_retry()
         return AuthenticationUnavailable(
             "Authentication temporarily unavailable", retry_after=delay
         )
