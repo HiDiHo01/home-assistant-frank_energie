@@ -9,12 +9,10 @@ permissions: {}
 
 jobs:
   dependabot:
-    # GitHub account ID of dependabot[bot].
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.actor.id == 49699333 &&
       github.event.workflow_run.head_repository.id == github.event.repository.id &&
       startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     runs-on: ubuntu-latest
@@ -37,6 +35,8 @@ jobs:
             // No checkout, PR artifacts or mutable PR text. GitHub sometimes
             // delivers an empty workflow_run.pull_requests even for local PRs.
             const { workflow_run: run, repository } = context.payload;
+            // Require the GitHub ID of dependabot[bot] before any API call.
+            // Confirm it against both live authors before enabling auto-merge.
             const dependabotId = 49699333;
             if (run.actor?.id !== dependabotId) return;
             const { data: pulls } = await github.rest.pulls.list({

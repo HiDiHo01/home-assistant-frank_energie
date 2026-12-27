@@ -168,13 +168,14 @@ process.stdout.write(JSON.stringify(calls));
         {"conclusion": "cancelled"},
         {"path": ".github/workflows/other.yml"},
         {"actor": {"login": "contributor"}},
+        {"actor": {"login": "dependabot[bot]", "id": "49699333"}},
         {"actor": {"login": "dependabot[bot]", "id": 123}},
         {"actor": {"login": "dependabot[bot]"}},
         {"head_repository": {"id": 43}},
         {"head_branch": "feature"},
     ],
 )
-def test_ineligible_run_never_starts_merge_job(change: dict[str, object]) -> None:
+def test_ineligible_run_never_calls_api(change: dict[str, object]) -> None:
     """Reject other workflows, unsuccessful runs, forks and non-bot actors."""
     assert _run_dependabot(run_fields=change) == {}
 
