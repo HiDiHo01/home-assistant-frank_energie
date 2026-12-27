@@ -892,15 +892,16 @@ async def test_deferred_auth_failure_saves_daily_progress(
     )
     api.period_usage_and_costs.side_effect = [daily, AuthException("expired")]
     api.renew_token.return_value = Authentication("new-access", "new-refresh", None)
+    daily_date = yesterday.date()
     if recovered:
-        result = await stats._async_fetch_and_record_usage(yesterday.date(), now)
+        result = await stats._async_fetch_and_record_usage(daily_date, now)
         assert result is daily
         assert pending[missed.date()] == now
         assert pending[other.date()] < pending[missed.date()]
     else:
         api.renew_token.side_effect = AuthException("expired")
         with pytest.raises(ConfigEntryAuthFailed):
-            await stats._async_fetch_and_record_usage(yesterday.date(), now)
+            await stats._async_fetch_and_record_usage(daily_date, now)
     assert set(pending) == {missed.date(), other.date()}
     api.renew_token.assert_awaited_once()
     metadata, rows = await _history(hass, recorder)
