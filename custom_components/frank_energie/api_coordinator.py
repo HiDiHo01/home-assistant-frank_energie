@@ -28,6 +28,7 @@ from python_frank_energie.models import Authentication
 from .helpers import decrypt_password
 from .rate_limit import get_rate_limit_state
 
+_AUTH_EXPIRED = "Authentication has expired"
 # These reads may be repeated once after recovery. In particular, never
 # infer idempotence from the absence of an error response to a mutation.
 _RETRYABLE_READS = frozenset({"UserSites", "user", "smart_battery_sessions"})
@@ -59,6 +60,8 @@ def _login_rejected(error: AuthException | AuthRequiredException) -> bool:
 
 class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
     """Run provider calls against the single client owned by a config entry."""
+
+    config_entry: ConfigEntry
 
     def __init__(
         self,
@@ -194,7 +197,8 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
                 valid = await self._request(
                     "renew_token", self.api.validate_authentication
                 )
-            except RateLimitException:
+            except RateLimitException as err:
+                self.rate_limits.defer_unhinted_authentication(err)
                 raise
             except (FrankEnergieException, ClientError, TimeoutError):
                 raise self.rate_limits.defer_authentication() from None
@@ -213,7 +217,8 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
         if previous is None:
             previous = self._saved_tokens()
         async with self._auth_lock:
-            if self.api.is_authenticated and self._saved_tokens() != previous:
+            if self._saved_tokens() != previous:
+                # A sibling rotated the pair or the entry was reconfigured.
                 return
             self.rate_limits.check_authentication_recovery()
             if login or not self.api.is_authenticated:
@@ -223,7 +228,8 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
                 auth = await self.rate_limits.async_call(
                     "renew_token", self.api.renew_token
                 )
-            except RateLimitException:
+            except RateLimitException as err:
+                self.rate_limits.defer_unhinted_authentication(err)
                 raise
             except (AuthException, AuthRequiredException):
                 await self._async_reauthenticate()
@@ -247,7 +253,7 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
         """Do not retry credentials already rejected for this entry revision."""
         revision = self.config_entry.modified_at
         if self.rate_limits.reauth_required_at == revision:
-            raise ConfigEntryAuthFailed("Authentication has expired") from None
+            raise ConfigEntryAuthFailed(_AUTH_EXPIRED) from None
         if not self.api.is_authenticated:
             self.rate_limits.login_required_at = revision
         try:
@@ -261,23 +267,30 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
         entry = self.config_entry
         username = entry.options.get(CONF_USERNAME) or entry.data.get(CONF_USERNAME)
         password = entry.options.get(CONF_PASSWORD) or entry.data.get(CONF_PASSWORD)
+        if (
+            not isinstance(username, str)
+            or not username
+            or not isinstance(password, str)
+        ):
+            raise ConfigEntryAuthFailed(_AUTH_EXPIRED) from None
         previous = self._saved_tokens()
         try:
-            decrypted = (
-                decrypt_password(self.hass, password) if username and password else None
-            )
+            decrypted = decrypt_password(self.hass, password)
             if not decrypted:
-                raise ConfigEntryAuthFailed("Authentication has expired") from None
+                raise ConfigEntryAuthFailed(_AUTH_EXPIRED) from None
             auth = await self.rate_limits.async_call(
                 "login",
                 lambda: self.api.login(username, decrypted),
                 authenticated=False,
             )
-        except (RateLimitException, ConfigEntryAuthFailed):
+        except RateLimitException as err:
+            self.rate_limits.defer_unhinted_authentication(err)
+            raise
+        except ConfigEntryAuthFailed:
             raise
         except (AuthException, AuthRequiredException) as err:
             if _login_rejected(err):
-                raise ConfigEntryAuthFailed("Authentication has expired") from None
+                raise ConfigEntryAuthFailed(_AUTH_EXPIRED) from None
             raise self.rate_limits.defer_authentication() from None
         except Exception as err:
             # Never include the provider response or decrypted credentials.
