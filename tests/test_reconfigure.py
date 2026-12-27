@@ -29,7 +29,12 @@ from python_frank_energie.exceptions import (
 from python_frank_energie.models import UserSites
 
 from custom_components.frank_energie.const import DOMAIN
+from custom_components.frank_energie.exceptions import EncryptionError
 from custom_components.frank_energie.helpers import decrypt_password, encrypt_password
+from custom_components.frank_energie.rate_limit import (
+    AuthenticationUnavailable,
+    get_rate_limit_state,
+)
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -552,6 +557,35 @@ async def test_missing_site_inventory_does_not_replace_credentials(
     reload_entry.assert_not_awaited()
 
 
+async def test_interval_save_defers_login_migration_without_key(
+    hass: HomeAssistant,
+    reconfigure_entry: MockConfigEntry,
+    provider_api: MagicMock,
+) -> None:
+    """Allow offline interval updates without copying a plaintext password."""
+    original = dict(reconfigure_entry.data)
+    hass.config_entries.async_update_entry(reconfigure_entry, options={})
+    result = await hass.config_entries.options.async_init(reconfigure_entry.entry_id)
+    with patch(
+        "custom_components.frank_energie.helpers._get_fernet_key",
+        side_effect=EncryptionError("Missing instance key"),
+    ):
+        saved = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: original[CONF_USERNAME],
+                CONF_PASSWORD: "",
+                "interval_settings": 24,
+            },
+        )
+    await hass.async_block_till_done()
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    assert reconfigure_entry.options["interval_settings"] == 24
+    assert CONF_PASSWORD not in reconfigure_entry.options
+    assert dict(reconfigure_entry.data) == original
+    provider_api.login.assert_not_awaited()
+
+
 @pytest.mark.parametrize("legacy_password_is_encrypted", [False, True])
 async def test_offline_options_preserve_legacy_credentials_after_token_renewal(
     hass: HomeAssistant,
@@ -615,7 +649,9 @@ async def test_polling_settings_update_without_credential_verification(
     provider_api: MagicMock,
     include_blank_password: bool,
 ) -> None:
-    """Save polling changes offline without changing credentials or site identity."""
+    """Keep the saved login and its retry delay when only polling settings change."""
+    limits = get_rate_limit_state(hass, reconfigure_entry)
+    limits.defer_authentication()
     original_data = dict(reconfigure_entry.data)
     original_options = dict(reconfigure_entry.options)
     provider_api.login.side_effect = ConnectionException("login unavailable")
@@ -635,6 +671,8 @@ async def test_polling_settings_update_without_credential_verification(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert reconfigure_entry.options["interval_settings"] == 24
+    with pytest.raises(AuthenticationUnavailable):
+        limits.check_authentication_backoff()
     for key, value in original_options.items():
         if key != "interval_settings":
             assert reconfigure_entry.options[key] == value
@@ -651,6 +689,8 @@ async def test_options_credentials_cannot_bypass_site_ownership(
     username: str,
 ) -> None:
     """Require the same configured site when the options form changes credentials."""
+    limits = get_rate_limit_state(hass, reconfigure_entry)
+    limits.defer_authentication()
     original_data = dict(reconfigure_entry.data)
     original_options = dict(reconfigure_entry.options)
     provider_api.UserSites.return_value = _user_sites("unrelated-site")
@@ -662,6 +702,8 @@ async def test_options_credentials_cannot_bypass_site_ownership(
 
     assert rejected["type"] is FlowResultType.FORM
     assert rejected["errors"] == {"base": "wrong_account"}
+    with pytest.raises(AuthenticationUnavailable):
+        limits.check_authentication_backoff()
     assert dict(reconfigure_entry.data) == original_data
     assert dict(reconfigure_entry.options) == original_options
 
@@ -740,6 +782,10 @@ async def test_legacy_entry_without_site_preserves_its_existing_account(
         assert result["type"] is FlowResultType.ABORT
         assert reconfigure_entry.data[CONF_ACCESS_TOKEN] == "new-access-token"
         assert "site_reference" not in reconfigure_entry.data
+        assert reconfigure_entry.options[CONF_USERNAME] == username
+        saved = reconfigure_entry.options[CONF_PASSWORD]
+        assert saved != _CREDENTIALS[CONF_PASSWORD]
+        assert decrypt_password(hass, saved) == _CREDENTIALS[CONF_PASSWORD]
         reload_entry.assert_awaited_once_with(reconfigure_entry.entry_id)
     else:
         assert result["type"] is FlowResultType.FORM

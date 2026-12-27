@@ -1,8 +1,10 @@
 """Keep server-requested cooldowns scoped to an entry and API resource."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
+from random import uniform
 from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
@@ -24,12 +26,57 @@ class _Cooldown:
     operation_name: str
 
 
+class AuthenticationUnavailable(UpdateFailed):
+    """Report a temporary failure without invalidating the account."""
+
+
 class RateLimitState:
     """Guard future calls without sleeping, replaying requests, or parsing headers."""
 
     def __init__(self) -> None:
         """Initialize resource cooldowns for one config entry or login flow."""
         self._cooldowns: dict[str, _Cooldown] = {}
+        self.auth_lock = asyncio.Lock()
+        # A setup retry creates a new SDK client. Remember the entry revision,
+        # not its secrets, so that client won't retry a rejected refresh token.
+        self.login_required_at: datetime | None = None
+        self.reauth_required_at: datetime | None = None
+        self._auth_retry_at = 0.0
+        self._auth_delay = 30.0
+
+    def check_authentication_backoff(self) -> None:
+        """Gate authentication attempts without sleeping or blocking public data."""
+        remaining = self._auth_retry_at - monotonic()
+        if remaining > 0:
+            raise AuthenticationUnavailable(
+                "Authentication temporarily unavailable", retry_after=remaining
+            )
+
+    def _schedule_authentication_retry(self) -> float:
+        """Back off transient auth failures with jitter, capped at fifteen minutes."""
+        delay = uniform(self._auth_delay * 0.8, self._auth_delay)
+        self._auth_retry_at = monotonic() + delay
+        self._auth_delay = min(self._auth_delay * 2, 900.0)
+        return delay
+
+    def defer_unhinted_authentication(self, error: RateLimitException) -> None:
+        """Keep sibling polls from immediately repeating an unhinted auth throttle."""
+        if error.retry_after is None:
+            self._schedule_authentication_retry()
+
+    def defer_authentication(self) -> AuthenticationUnavailable:
+        """Return the shared retry deadline as a temporary coordinator failure."""
+        delay = self._schedule_authentication_retry()
+        return AuthenticationUnavailable(
+            "Authentication temporarily unavailable", retry_after=delay
+        )
+
+    def authentication_succeeded(self) -> None:
+        """Reset the shared failure counter after recovery."""
+        self._auth_retry_at = 0.0
+        self._auth_delay = 30.0
+        self.login_required_at = None
+        self.reauth_required_at = None
 
     def _check(self, resource: str) -> None:
         """Reject a call while the provider's deadline is still in the future."""
@@ -46,6 +93,7 @@ class RateLimitState:
         Regular API polling with an existing valid token remains unaffected
         by a separate login throttle.
         """
+        self.check_authentication_backoff()
         self._check("login")
 
     def _remember(self, resource: str, error: RateLimitException) -> None:
@@ -64,7 +112,7 @@ class RateLimitState:
 
     async def async_call[T](
         self,
-        resource: str,
+        resource: str | None,
         request: Callable[[], Awaitable[T]],
         *,
         authenticated: bool = True,
@@ -72,16 +120,21 @@ class RateLimitState:
         """Call a resource unless it or shared authentication is cooling down.
 
         Resource names are public client method names, not inferred GraphQL
-        paths. A renewal error may escape from any authenticated client call.
-        No delay is invented when the provider supplies no retry hint.
+        paths. Pass None for resources such as HVAC with their own cooldown.
+        A renewal error may escape from any authenticated client call.
         """
-        self._check(resource)
+        if resource is not None:
+            self._check(resource)
         if authenticated:
             self._check("renew_token")
         try:
             return await request()
         except RateLimitException as err:
-            self._remember(resource, err)
+            if (
+                resource is not None
+                or err.operation_name == FrankEnergie.RENEW_TOKEN_OPERATIONNAME
+            ):
+                self._remember(resource or "renew_token", err)
             raise
         except FrankEnergieException as err:
             # The pinned SDK wraps period query errors with an explicit cause.
@@ -99,6 +152,16 @@ class FrankEnergieSetupData:
     """Retain cooldowns across temporary setup failures and entry reloads."""
 
     rate_limits: RateLimitState = field(default_factory=RateLimitState)
+
+
+def login_pending(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Check a previous setup attempt without publishing partial runtime data."""
+    states = hass.data.get(DOMAIN, {}).get(_RATE_LIMIT_STATES, {})
+    state = states.get(entry.entry_id)
+    return (
+        isinstance(state, RateLimitState)
+        and state.login_required_at == entry.modified_at
+    )
 
 
 def get_rate_limit_state(

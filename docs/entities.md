@@ -293,12 +293,10 @@ entities:
 
 ### Invoice Entities
 
-Invoice entities may include:
-
-- Invoice totals
-- Billing periods
-- Historical invoices
-- Annual summaries
+**Costs this year** and **Costs previous year** add up invoices by the year
+in which the invoice period starts. Open the `Invoices` attribute to check
+which periods are included. A Dutch [annual or final statement](billing.md#comparing-the-statement-with-home-assistant)
+can span two calendar years and deducts instalments already invoiced.
 
 ## Smart heating entities
 

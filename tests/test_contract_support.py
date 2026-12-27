@@ -101,6 +101,7 @@ def _api_for_contracts(contracts: tuple[str, ...], resolution: int) -> AsyncMock
         if iscoroutinefunction(getattr(FrankEnergie, name, None)):
             setattr(api, name, AsyncMock(return_value=None))
     api.is_authenticated = True
+    api.validate_authentication.return_value = True
     api.user.return_value = User.from_dict({"data": {"me": {"countryCode": "NL"}}})
     api.UserSites.return_value = UserSites.from_dict(
         {

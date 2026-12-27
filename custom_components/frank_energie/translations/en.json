@@ -1737,6 +1737,9 @@
     }
   },
   "options": {
+    "abort": {
+      "no_site": "Options are unavailable because no delivery site is selected. Your settings are unchanged."
+    },
     "step": {
       "user": {
         "data": {

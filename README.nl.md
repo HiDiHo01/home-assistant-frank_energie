@@ -95,6 +95,19 @@ pas bestaande templates aan. Maand- en jaarlijsten kunnen omvangrijk zijn.
 alleen de kale marktprijs. De selectie verandert Energy Dashboard History niet.
 Zie [Inzichtvoorbeelden en templatemigratie](docs/examples.md#insight-selecting-a-day-month-or-year).
 
+### Jaar- en eindafrekening in Nederland
+
+De sensor **Kosten dit jaar** telt factuurbedragen op per kalenderjaar.
+Je [jaar- of eindafrekening](docs/billing.md#annual-or-final-settlement)
+volgt de leveringsperiode. Bij een dynamisch contract verrekent Frank je
+verbruik en teruglevering elke maand. Voor de energiebelasting gaat Frank
+maandelijks uit van je geschatte jaarverbruik. Bij de afrekening berekent
+Frank die belasting over je werkelijke verbruik. Daardoor kun je alsnog
+geld terugkrijgen of moeten bijbetalen.
+
+Bekijk de [leeswijzer van Frank Energie](https://www.frankenergie.nl/nl/leeswijzer-afrekening)
+voor uitleg per factuurregel.
+
 ### Gebruik
 
 Sommige sensoren hebben een attribuut `prices` met de bekende prijzen. Met een Home Assistant-template kun je hiervan eigen sensoren maken.

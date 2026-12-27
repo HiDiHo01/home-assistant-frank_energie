@@ -17,9 +17,12 @@ from pytest_homeassistant.common import MockConfigEntry
 from python_frank_energie.exceptions import AuthException
 
 from custom_components.frank_energie.const import (
+    CONF_INTERVAL_SETTINGS,
+    CONF_RESOLUTION,
     CONF_SITE,
     DOMAIN,
 )
+from custom_components.frank_energie.helpers import encrypt_password
 
 pytestmark = pytest.mark.usefixtures(
     "enable_custom_integrations", "mock_setup_entry", "mock_setup_entry_success"
@@ -162,12 +165,33 @@ async def test_options_flow_with_site(
     _assert_credential_selectors(result["data_schema"])
 
 
-async def test_options_flow_without_site(hass: HomeAssistant, config_entry) -> None:
-    """Test options flow fallback when site is not set."""
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    assert result["type"] == FlowResultType.FORM
-    assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "You do not have to login for this entry."}
+@pytest.mark.parametrize("initial_data", [None, {}], ids=["open", "empty-submit"])
+async def test_options_without_site_preserve_saved_login(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    initial_data: dict[str, str] | None,
+) -> None:
+    """Keep the only saved login and unrelated options on a legacy entry."""
+    data = dict(config_entry.data)
+    options = {
+        CONF_USERNAME: data.pop(CONF_USERNAME),
+        CONF_PASSWORD: encrypt_password(hass, USER_INPUT[CONF_PASSWORD]),
+        CONF_RESOLUTION: "PT60M",
+        CONF_INTERVAL_SETTINGS: 12,
+    }
+    hass.config_entries.async_update_entry(config_entry, data=data, options=options)
+    modified_at = config_entry.modified_at
+
+    result = await hass.config_entries.options.async_init(
+        config_entry.entry_id, data=initial_data
+    )
+    await hass.async_block_till_done()
+
+    assert dict(config_entry.options) == options
+    assert dict(config_entry.data) == data
+    assert config_entry.modified_at == modified_at
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_site"
 
 
 async def test_login_validation_errors(hass: HomeAssistant) -> None:

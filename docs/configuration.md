@@ -93,9 +93,10 @@ changes in the options form. A different login email is accepted when the accoun
 still has access to that site. If access cannot be verified or the API is
 unavailable, the saved credentials remain unchanged and the form allows retrying.
 
-Legacy authenticated entries without a selected site can update credentials only
-for their existing login email. Add a separate integration entry to use another
-account or delivery site.
+If an entry has no selected delivery site, opening **Configure** leaves the
+saved login and all other settings unchanged. For a legacy account, use
+**Reconfigure** to update the password for the existing email address.
+Add a separate integration entry to use another account or delivery site.
 
 ## Insight Reporting Period
 

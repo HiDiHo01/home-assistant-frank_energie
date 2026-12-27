@@ -28,7 +28,7 @@ from python_frank_energie.exceptions import (
     RateLimitException,
     RequestException,
 )
-from python_frank_energie.models import MarketPrices, PriceData
+from python_frank_energie.models import DeliverySite, MarketPrices, PriceData
 
 from custom_components.frank_energie import FrankEnergieComponent, async_remove_entry
 from custom_components.frank_energie.config_flow import ConfigFlow
@@ -48,6 +48,7 @@ from custom_components.frank_energie.coordinator import (
     FrankEnergieSettingsCoordinator,
     FrankEnergieStatisticsCoordinator,
 )
+from custom_components.frank_energie.helpers import decrypt_password
 from custom_components.frank_energie.rate_limit import (
     RateLimitState,
     get_rate_limit_state,
@@ -391,6 +392,43 @@ async def test_update_failed_preserves_retry_policy(
     assert raised.value.__cause__ is error
 
 
+@pytest.mark.parametrize(
+    "resource", ["month_summary", "period_usage_and_costs", "month_insights"]
+)
+async def test_recovered_statistics_read_keeps_sibling_data(
+    hass: HomeAssistant,
+    rate_entry: MockConfigEntry,
+    rate_api: MagicMock,
+    settings: FrankEnergieSettingsCoordinator,
+    resource: str,
+) -> None:
+    """Keep the other statistics result after a read needed session recovery."""
+    statistics = FrankEnergieStatisticsCoordinator(hass, rate_entry, rate_api, settings)
+    settings.data["delivery_site"] = DeliverySite.from_dict(
+        {"reference": "site-1", "segments": ["ELECTRICITY"]}
+    )
+    rate_api.month_insights.return_value = None
+    summary, usage = object(), object()
+    rate_api.month_summary.return_value = summary
+    rate_api.period_usage_and_costs.return_value = usage
+    getattr(rate_api, resource).side_effect = AuthException("expired")
+    rate_api.renew_token.return_value = SimpleNamespace(
+        authToken="new-access", refreshToken="new-refresh"
+    )
+    await statistics.async_refresh()
+    assert statistics.last_update_success
+    assert statistics.data["month_summary"] is (
+        None if resource == "month_summary" else summary
+    )
+    assert statistics.data["usage"] is (
+        None if resource == "period_usage_and_costs" else usage
+    )
+    rate_api.renew_token.assert_awaited_once()
+    rate_api.month_summary.assert_awaited_once_with("site-1")
+    rate_api.month_insights.assert_awaited_once_with("site-1", "2026-10")
+    rate_api.period_usage_and_costs.assert_awaited_once_with("site-1", "2026-10-27")
+
+
 async def test_invoice_failure_preserves_data_and_statistics(
     hass: HomeAssistant,
     rate_entry: MockConfigEntry,
@@ -605,7 +643,7 @@ async def test_silent_login_throttle_is_temporary(
     rate_api.renew_token.side_effect = AuthException("expired")
     rate_api.login.side_effect = RateLimitException("Login", retry_after=120)
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="test password",
     ):
         with pytest.raises(RateLimitException):
@@ -626,9 +664,12 @@ async def test_successful_silent_login_preserves_entry_configuration(
     settings: FrankEnergieSettingsCoordinator,
     credential_source: str,
 ) -> None:
-    """Persist replacement tokens and remove legacy plaintext credentials."""
+    """Keep the saved login available across repeated credential rotations."""
     legacy_data = {**rate_entry.data, **USER_INPUT}
     login_options = USER_INPUT if credential_source == "options" else {}
+    if login_options:
+        legacy_data[CONF_USERNAME] = "older@example.invalid"
+        legacy_data[CONF_PASSWORD] = "superseded"
     hass.config_entries.async_update_entry(
         rate_entry, data=legacy_data, options=login_options
     )
@@ -638,7 +679,7 @@ async def test_successful_silent_login_preserves_entry_configuration(
         authToken="replacement access token", refreshToken="replacement refresh token"
     )
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="decrypted password",
     ):
         await settings._try_renew_token()
@@ -651,7 +692,18 @@ async def test_successful_silent_login_preserves_entry_configuration(
     assert rate_entry.data["site_reference"] == "site-1"
     assert CONF_USERNAME not in rate_entry.data
     assert CONF_PASSWORD not in rate_entry.data
-    assert dict(rate_entry.options) == original_options
+    if credential_source == "options":
+        assert dict(rate_entry.options) == original_options
+    else:
+        assert rate_entry.options[CONF_USERNAME] == USER_INPUT[CONF_USERNAME]
+        saved = rate_entry.options[CONF_PASSWORD]
+        assert saved != USER_INPUT[CONF_PASSWORD]
+        assert decrypt_password(hass, saved) == USER_INPUT[CONF_PASSWORD]
+        await settings._try_renew_token()
+        rate_api.login.assert_awaited_with(
+            USER_INPUT[CONF_USERNAME], USER_INPUT[CONF_PASSWORD]
+        )
+        assert rate_api.login.await_count == 2
     assert not settings._auth_lock.locked()
 
 
@@ -676,7 +728,7 @@ async def test_silent_login_authentication_failure_preserves_saved_state(
     decrypted_password = "" if failure == "empty_password" else "test password"
     with (
         patch(
-            "custom_components.frank_energie.coordinator.decrypt_password",
+            "custom_components.frank_energie.api_coordinator.decrypt_password",
             return_value=decrypted_password,
         ),
         pytest.raises(ConfigEntryAuthFailed) as raised,
@@ -713,7 +765,7 @@ async def test_unexpected_silent_login_failure_remains_temporary(
         rate_api.login.side_effect = unexpected_error
     with (
         patch(
-            "custom_components.frank_energie.coordinator.decrypt_password",
+            "custom_components.frank_energie.api_coordinator.decrypt_password",
             return_value="test password",
             side_effect=unexpected_error if failure_source == "decryption" else None,
         ),
@@ -727,6 +779,19 @@ async def test_unexpected_silent_login_failure_remains_temporary(
     assert dict(rate_entry.data) == original_data
     assert dict(rate_entry.options) == original_options
     assert not settings._auth_lock.locked()
+
+
+async def test_optional_hvac_preflight_timeout_keeps_user_settings(
+    settings: FrankEnergieSettingsCoordinator, rate_api: MagicMock
+) -> None:
+    """A timeout preparing the optional Me read leaves the user result intact."""
+    user = SimpleNamespace(smartHvac=None, countryCode="NL", connections=[])
+    rate_api.user.return_value = user
+    rate_api.validate_authentication.side_effect = [True, TimeoutError()]
+    assert await settings._fetch_user_data() is user
+    assert user.smartHvac is None
+    rate_api.me.assert_not_awaited()
+    rate_api.login.assert_not_awaited()
 
 
 async def test_optional_hvac_throttle_keeps_user_settings(
@@ -954,7 +1019,7 @@ async def test_setup_throttling_is_temporary_and_respects_reload(
             "UserSites", retry_after=120
         )
     with patch(
-        "custom_components.frank_energie.coordinator.decrypt_password",
+        "custom_components.frank_energie.api_coordinator.decrypt_password",
         return_value="test password",
     ):
         assert not await hass.config_entries.async_setup(rate_entry.entry_id)
