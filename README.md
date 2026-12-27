@@ -100,6 +100,17 @@ Insight amounts are based on **Marktprijs+** (market price + sourcing fee + VAT)
 not the market price alone. The selection does not affect Energy Dashboard History.
 See [Insight examples and template migration](docs/examples.md#insight-selecting-a-day-month-or-year).
 
+### Annual and final bills in the Netherlands
+
+**Costs this year** adds up invoice amounts by calendar year. Your
+[annual or final bill](docs/billing.md#annual-or-final-settlement) covers
+the supply period. On a dynamic contract, Frank settles consumption and
+feed-in each month. Monthly energy tax is based on estimated annual usage.
+When Frank recalculates it using actual usage, you may owe money or receive a credit.
+
+See [Frank Energie's illustrated guide](https://www.frankenergie.nl/nl/leeswijzer-afrekening)
+for a line-by-line explanation in Dutch.
+
 ### Gebruik
 
 Een aantal sensors hebben een `prices` attribuut die alle bekende prijzen bevat. Dit kan worden gebruikt om zelf met een template nieuwe sensors te maken.

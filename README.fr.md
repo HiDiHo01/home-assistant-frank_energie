@@ -94,6 +94,19 @@ volumineuses. Les montants affichés dans Insight reposent sur **Marktprijs+** :
 Ce ne sont pas les prix du marché seuls. Ce choix ne modifie pas Energy Dashboard History.
 Consultez les [exemples et la migration des modèles](docs/examples.md#insight-selecting-a-day-month-or-year).
 
+### Décompte annuel et facture de clôture aux Pays-Bas
+
+Le capteur **Coûts cette année** additionne les montants facturés par année
+civile. Le [décompte annuel ou final](docs/billing.md#annual-or-final-settlement)
+couvre la période de fourniture. Avec un contrat dynamique, Frank régularise
+chaque mois la consommation et l’injection d’électricité sur le réseau.
+La taxe mensuelle sur l’énergie repose sur une estimation annuelle. Son
+recalcul selon la consommation réelle peut entraîner un supplément à payer
+ou un remboursement.
+
+Le [guide illustré de Frank Energie](https://www.frankenergie.nl/nl/leeswijzer-afrekening)
+explique chaque ligne de la facture en néerlandais.
+
 ### Utilisation
 
 Certains capteurs disposent d'un attribut `prices` contenant les prix connus. Vous pouvez utiliser un modèle Home Assistant pour créer vos propres capteurs à partir de ces données.
