@@ -89,6 +89,54 @@ using the connector for repository operations and report the limitation.
 - **Entity correctness:** Preserve state class, device class, units, attributes, availability, translations, events, and platform lifecycle. Do not invent service registrations: verify actual code before documenting services or actions.
 - **Smart HVAC activation:** Follow [the Smart heating contract](../../../docs/smart_hvac_activation.md). `UserSmartHvac.isActivated` means **service activation**, not equipment runtime; `isAvailableOnSite` is independent of activation and entity availability. Preserve the configured delivery site's identity and the existing `smart_hvac` entity key/unique ID. The `RUNNING` device class is an intentional **display** choice, not proof of physical operation; keep names as feature names (EN: Smart heating; NL/NL-BE: Slim verwarmen; FR: Chauffage intelligent) without appending a Boolean state word. Do not expose identifying attributes. Test strict booleans, null/malformed fields, optional API errors and authentication, coordinator availability and localized Home Assistant state. `python-frank-energie/main` support alone is not enough to merge: require an actual compatible library release and synchronized dependency declarations.
 
+## Billing, annual settlement and monetary semantics
+
+Use the [billing guide](../../../docs/billing.md#annual-or-final-settlement)
+and the provider's [settlement verification guide](https://www.frankenergie.nl/nl/controle-van-afrekeningen).
+These are accounting requirements for proposed features, not evidence that
+the current integration or SDK exposes a detailed settlement.
+
+- Distinguish the invoice calendar year, the actual supply period and the
+  selected Insight reporting period. Use explicit start and exclusive end
+  dates in Europe/Amsterdam, actual supply days, and year-specific rates;
+  split periods at effective tariff or contract changes. Do not equate
+  twelve calendar months with a supply year or assume every year has 365 days.
+- Keep estimated advance payments, invoiced instalments, actual usage costs,
+  settlement balances and confirmed payments separate. A positive settlement
+  balance is an amount due; a negative one is a credit. Invoiced instalments
+  are not proof of cleared payments. Deduct only eligible instalments once.
+- Treat energy import, feed-in and gas independently. A weighted market price
+  is the sum of interval volume times its applicable price divided by the
+  matching volume; verify its VAT and sourcing-fee basis. Keep market,
+  Market+, all-in, regulated energy tax, tax reduction, network charges and
+  fixed supply fees separate. Do not charge a component twice or use an
+  unweighted arithmetic price average for billing.
+- Taxes and reductions must use the applicable jurisdiction, product,
+  consumption brackets, supply-day prorating and effective-date rates;
+  verify equal-rate brackets rather than inferring a surcharge. Verify
+  network tariffs against the actual operator and eligible connection
+  category, never infer a physical fuse rating from consumption.
+- Use unrounded measured quantities and appropriate decimal monetary
+  arithmetic; round only at verified billing/display boundaries. Compare
+  invoice totals, period subtotals and detailed lines separately. Minor
+  display or allocation differences are not evidence of overcharging.
+  Independent interval-price reconciliation requires complete matching
+  interval data; rounded invoice volumes alone cannot prove it.
+- Trace settlement fields through verified provider responses and the pinned
+  SDK before exposing them. If coverage, amounts, dates or applicable tariffs
+  are unknown, report unavailable or explicitly partial/provisional estimates
+  with source, period and completeness metadata; never substitute zero.
+  Keep calculated period snapshots separate from cumulative Recorder energy
+  and cost statistics, preserve site/entry identities and reuse existing
+  coordinator reads without per-entity polling.
+- Add synthetic regression cases for a cross-year supply period, leap-year
+  and tariff changes, zero consumption, feed-in credits, a single commodity,
+  positive/negative balance, partial or missing periods, duplicated invoices,
+  rounding, and entry/site isolation. Verify settlement arithmetic and
+  independent component totals, and do not claim provider-specific behavior
+  from synthetic fixtures. Never commit customer invoices, exports, meter
+  identifiers, account details, or actual personal consumption values.
+
 ## Verified regression patterns: typed Enode models and CI runners
 
 Lessons verified while fixing [vehicle battery capacity issue #432](https://github.com/HiDiHo01/home-assistant-frank_energie/issues/432) in [PR #433](https://github.com/HiDiHo01/home-assistant-frank_energie/pull/433):
