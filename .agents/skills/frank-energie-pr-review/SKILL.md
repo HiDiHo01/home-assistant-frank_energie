@@ -37,6 +37,8 @@ If all meaningful changes are already present with equivalent behavior, cite the
 
 ## Validate findings
 
+- For billing or finance changes, apply the [annual settlement accounting checks](../frank-energie-development/SKILL.md#billing-annual-settlement-and-monetary-semantics). Verify the supply period, invoice versus payment basis, weighted price and cost components, tariff effective dates, completeness, rounding and synthetic reconciliation tests. Do not equate an estimated settlement with an actual provider invoice or publish customer records.
+
 - For battery-related changes, verify the [normative Smart Battery naming specification](../../../SPECS/battery_entity_naming_spec.md), including cross-platform consistency, collision handling, registry compatibility and regression evidence. Distinguish newly introduced deviations from pre-existing adoption work.
 
 - Confirm each potential issue against the actual code and relevant tests, not merely an automated comment or a Sonar annotation.
