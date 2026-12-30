@@ -284,6 +284,10 @@ async def test_diagnostics_redacts_sensitive_data() -> None:
                     ),
                 ],
             ),
+            "user_smart_trading": {
+                "site_reference": "synthetic-site",
+                "status": {"user_created_at": "2026-09-02T14:05:06.123456+00:00"},
+            },
             "user_smart_feed_in": UserSmartFeedInStatus(
                 has_accepted_terms=True,
                 is_activated=True,
@@ -377,6 +381,7 @@ async def test_diagnostics_redacts_sensitive_data() -> None:
     assert pv_system["panel_groups"][0]["id"] == "**REDACTED**"
     assert pv_system["brand"] == "Test PV"
 
+    assert diagnostics["data"]["user_smart_trading"] == "**REDACTED**"
     feed_in = diagnostics["data"]["user_smart_feed_in"]
     assert feed_in["user_id"] == "**REDACTED**"
     assert feed_in["is_activated"] is True

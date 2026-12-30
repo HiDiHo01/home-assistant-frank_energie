@@ -106,14 +106,33 @@ Features include:
 
 ## Smart Trading
 
-Supported accounts may expose Smart Trading information.
+The existing **User → Smart Trading** binary sensor shows whether the
+service is activated. A battery can be idle while this sensor is on.
+The sensor keeps its device, unique ID, entity ID and customizations.
 
-Features include:
+With an SDK that supports `UserSmartTrading`, each signed-in entry reads
+the selected delivery site's status once per settings refresh. Only
+`is_activated` controls the sensor. The battery coordinator uses that same
+result to request the site's inventory when active. Public entries make
+neither request.
 
-- Smart Trading status
-- Provider information
-- Availability information
-- Subscription requirements
+| Attribute | Meaning |
+| --- | --- |
+| `available_in_country` | Frank Energie offers the service in the country. |
+| `available_on_site` | The selected delivery site is eligible. |
+| `is_app_onboarding_available` | The app offers sign-up. |
+| `has_accepted_terms` | The user has accepted the terms. |
+| `user_created_at` | Creation time reported by Frank Energie, including the UTC offset and fractional seconds when present. Omitted when null. |
+
+For example, the country and app flags can both be true while the site
+flag is false and the sensor is off. A null result makes the state
+**unknown**. A failed read makes it **unavailable**. Neither counts as an
+empty battery inventory or triggers an account-wide retry.
+
+SDK 2026.12.16 still uses account-level `Me.smartTrading` and battery
+inventory. Once the site query is available, the old optional `user_id`
+attribute disappears because the site response contains no user ID.
+Remove any dependency on that attribute from templates and automations.
 
 ## Smart Feed-In
 

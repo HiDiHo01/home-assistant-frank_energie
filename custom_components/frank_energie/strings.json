@@ -182,8 +182,22 @@
               "true": "Yes"
             }
           },
-          "needs_subscription": {
-            "name": "Needs subscription",
+          "available_on_site": {
+            "name": "Available at this site",
+            "state": {
+              "false": "No",
+              "true": "Yes"
+            }
+          },
+          "has_accepted_terms": {
+            "name": "Terms accepted",
+            "state": {
+              "false": "No",
+              "true": "Yes"
+            }
+          },
+          "is_app_onboarding_available": {
+            "name": "Sign-up available in the app",
             "state": {
               "false": "No",
               "true": "Yes"

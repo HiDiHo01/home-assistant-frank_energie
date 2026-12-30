@@ -19,11 +19,12 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 
 from . import FrankEnergieEntryData
-from .const import DATA_INVOICES
+from .const import DATA_INVOICES, DATA_USER_SMART_TRADING
 
 # Security: Keys redacted to prevent leaking credentials, personal data, and identifiers
 # in exported diagnostics, fulfilling SPECS/redact_spec.md requirements.
 TO_REDACT: set[str] = {
+    DATA_USER_SMART_TRADING,
     CONF_ACCESS_TOKEN,
     CONF_TOKEN,
     CONF_USERNAME,

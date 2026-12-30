@@ -109,6 +109,7 @@ from .const import (
     DATA_USER_SITES,
     DATA_USER_SMART_FEED_IN,
     DATA_USER_SMART_FEED_IN_FETCHED,
+    DATA_USER_SMART_TRADING,
     DEFAULT_INTERVAL_BATTERIES,
     DEFAULT_INTERVAL_BATTERY_SESSIONS,
     DEFAULT_INTERVAL_CHARGERS,
@@ -134,6 +135,7 @@ from .api_coordinator import FrankEnergieApiCoordinator
 from .rate_limit import AuthenticationUnavailable, rate_limit_update_failed
 from .mutation_queue import MutationQueue
 from .repairs import async_process_device_inventory
+from .smart_trading import SiteTrading
 from .usage_history import InsightYear
 
 _LOGGER = logging.getLogger(__name__)
@@ -470,6 +472,9 @@ class FrankEnergieData(TypedDict):
     user_smart_feed_in_fetched: bool
     """Whether the user smart feed-in API request succeeded, including a null response."""
 
+    user_smart_trading: SiteTrading | None
+    """Site result, including failed reads. None denotes the account-only SDK."""
+
     contract_price_resolution_state: ContractPriceResolutionState | None
     """Optional contract price resolution state."""
 
@@ -525,6 +530,7 @@ def _empty_data() -> FrankEnergieData:
         DATA_PV_SUMMARY: None,
         DATA_USER_SMART_FEED_IN: None,
         DATA_USER_SMART_FEED_IN_FETCHED: False,
+        DATA_USER_SMART_TRADING: None,
         DATA_CONTRACT_PRICE_RESOLUTION_STATE: None,
         DATA_REFRESH_TOKEN_EXPIRES_AT: None,
         DATA_TOKEN_EXPIRES_AT: None,
@@ -1565,18 +1571,14 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 asyncio.TimeoutError,
             ),
         ):
-            _LOGGER.debug("Network error fetching %s: %s", method_name, err)
+            _LOGGER.debug(
+                "Network error fetching %s (%s)", method_name, type(err).__name__
+            )
             if self.last_fetch_today is None:
                 raise err
             return
 
-        # Log generic exceptions (other than network errors or cancel/auth)
-        if method_name.startswith("details for battery") or method_name.startswith(
-            "sessions for battery"
-        ):
-            _LOGGER.exception("Failed to fetch %s: %s", method_name, err)
-        else:
-            _LOGGER.debug("Failed to fetch %s: %s", method_name, err)
+        _LOGGER.debug("Failed to fetch %s (%s)", method_name, type(err).__name__)
 
     async def _fetch_enode_chargers(
         self, start_date: date, is_smart_charging: bool
@@ -1602,20 +1604,27 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
             return None
 
     async def _fetch_smart_batteries(
-        self, is_smart_trading: bool
+        self, is_smart_trading: bool, *, site_reference: str | None = None
     ) -> SmartBatteries | None:
-        """Fetch smart batteries from the API."""
+        """Use the same scope as the enrollment that authorized this inventory."""
         if not self.account_configured:
             return None
         if not is_smart_trading:
             _LOGGER.debug("Skipping smart batteries fetch: smart trading is disabled")
             return None
+        scope = {"site_reference": site_reference} if site_reference is not None else {}
         try:
             return await self.async_api_call(
                 "smart_batteries",
                 self.api.smart_batteries,
+                **scope,
             )
-        except Exception as err:
+        except (
+            FrankEnergieException,
+            ClientError,
+            TimeoutError,
+            ConnectionError,
+        ) as err:
             self._handle_dynamic_fetch_error("smart batteries", err)
             return None
 
@@ -1728,7 +1737,9 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
             self._handle_dynamic_fetch_error("user smart feed-in status", err)
             return None, False
 
-    async def _fetch_battery_details(self, battery) -> SmartBatteryDetails | None:
+    async def _fetch_battery_details(
+        self, battery: SmartBattery
+    ) -> SmartBatteryDetails | None:
         """Fetch details for a single smart battery."""
         if not self.account_configured:
             return None
@@ -1755,11 +1766,11 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 _LOGGER.debug("Merged smart battery settings and summary")
             return details
         except Exception as err:
-            self._handle_dynamic_fetch_error(f"details for battery {battery.id}", err)
+            self._handle_dynamic_fetch_error("battery details", err)
             return None
 
     async def _fetch_battery_sessions(
-        self, battery, start_date: date, tomorrow: date
+        self, battery: SmartBattery, start_date: date, tomorrow: date
     ) -> SmartBatterySessions | None:
         """Fetch sessions for a single smart battery."""
         if not self.site_reference:
@@ -1783,20 +1794,13 @@ class FrankEnergieCoordinator(FrankEnergieApiCoordinator[FrankEnergieData]):
                 tomorrow,
             )
             if sessions is not None and isinstance(sessions.sessions, list):
-                _LOGGER.debug(
-                    "Fetched %d session(s) for battery %s",
-                    len(sessions.sessions),
-                    battery.id,
-                )
+                _LOGGER.debug("Fetched %d battery session(s)", len(sessions.sessions))
                 return sessions
             else:
-                _LOGGER.warning(
-                    "No valid sessions list found in SmartBatterySessions for battery %s",
-                    battery.id,
-                )
+                _LOGGER.warning("No valid sessions list found in SmartBatterySessions")
                 return None
         except Exception as err:
-            self._handle_dynamic_fetch_error(f"sessions for battery {battery.id}", err)
+            self._handle_dynamic_fetch_error("battery sessions", err)
             return None
 
     async def _fetch_tomorrow_data(
@@ -3244,6 +3248,43 @@ class FrankEnergieSettingsCoordinator(FrankEnergieCoordinator):
             )
         )
 
+    async def _fetch_site_trading(self) -> SiteTrading | None:
+        """Read optional enrollment once without discarding independent settings."""
+        read = getattr(self.api, "user_smart_trading", None)
+        if not callable(read):
+            # The pinned 2026.12.16 SDK only supplies Me.smartTrading.
+            return None
+        site = self.site_reference
+        if (
+            not self.account_configured
+            or not isinstance(site, str)
+            or not site.strip()
+            or self._should_skip_api_calls(datetime.now(UTC))
+        ):
+            return SiteTrading(site)
+        try:
+            async with asyncio.timeout(10):
+                result = await self.async_api_call(
+                    "user_smart_trading", read, site_reference=site
+                )
+        except (AuthException, AuthRequiredException):
+            raise
+        except RateLimitException as err:
+            if err.operation_name != "UserSmartTrading":
+                raise
+        except (
+            FrankEnergieException,
+            ClientError,
+            TimeoutError,
+            ConnectionError,
+        ) as err:
+            await self._handle_fetch_exceptions(err)
+            _LOGGER.debug("Smart Trading status unavailable (%s)", type(err).__name__)
+        else:
+            if site == self.site_reference:
+                return SiteTrading.from_result(site, result)
+        return SiteTrading(site)
+
     async def _async_update_data(self) -> FrankEnergieData:
         """Fetch settings data."""
         now_utc = datetime.now(ZoneInfo("UTC"))
@@ -3261,6 +3302,7 @@ class FrankEnergieSettingsCoordinator(FrankEnergieCoordinator):
             result = _empty_data()
             result[DATA_USER] = data_user
             result[DATA_USER_SITES] = user_sites
+            result[DATA_USER_SMART_TRADING] = await self._fetch_site_trading()
             if user_sites is not None and (site_reference := self.site_reference):
                 result[DATA_DELIVERY_SITE] = next(
                     (
@@ -4267,8 +4309,7 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
 
             # Upstream error messages can contain private account data.
             _LOGGER.debug(
-                "Failed to fetch settings for battery %s: %s",
-                battery.id,
+                "Failed to fetch battery settings (%s)",
                 type(err).__name__,
             )
             return False, None, retry_delay
@@ -4302,7 +4343,6 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
         tuple[bool, object | None, timedelta | None],
     ]:
         """Fetch details, sessions and settings for one smart battery concurrently."""
-        _LOGGER.debug("Fetching details and sessions for battery: %s", battery.id)
         return await asyncio.gather(
             self._fetch_battery_details_and_observe(battery, position),
             self._fetch_battery_sessions(battery, start_date, tomorrow),
@@ -4468,6 +4508,29 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
                 history[battery.id] = steering.reported
         return states, history
 
+    async def _fetch_enrolled_batteries(self) -> SmartBatteries | None:
+        """Require current settings and confirmed activation for the selected site."""
+        settings = self.settings_coordinator
+        if not settings.last_update_success:
+            return None
+        trading = settings.data.get(DATA_USER_SMART_TRADING)
+        if trading is None:
+            if callable(getattr(self.api, "user_smart_trading", None)):
+                return None
+            enabled = self._is_smart_trading_enabled(settings.data.get(DATA_USER))
+            return await self._fetch_smart_batteries(enabled)
+        site = self.site_reference
+        if not site or trading.site_reference != site or trading.activated is not True:
+            return None
+        inventory = await self._fetch_smart_batteries(True, site_reference=site)
+        if (
+            site != self.site_reference
+            or not settings.last_update_success
+            or settings.data.get(DATA_USER_SMART_TRADING) != trading
+        ):
+            return None
+        return inventory
+
     async def _async_update_data(self) -> FrankEnergieData:
         """Fetch live battery resources and publish the accepted steering observations."""
         self.verified_inventory_ids = None
@@ -4481,11 +4544,8 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
         tomorrow = today + timedelta(days=1)
         start_date = today - timedelta(days=1)
 
-        user_data = self.settings_coordinator.data.get(DATA_USER)
-        is_smart_trading = self._is_smart_trading_enabled(user_data)
-
         try:
-            fetched = await self._fetch_smart_batteries(is_smart_trading)
+            fetched = await self._fetch_enrolled_batteries()
             status_seen_at = datetime.now(ZoneInfo("UTC"))
             data_smart_batteries = _typed_battery_inventory(fetched)
             positions = self._observe_battery_inventory(
@@ -4535,7 +4595,7 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
             return result
         except Exception as err:
             await self._handle_fetch_exceptions(err)
-            raise UpdateFailed(f"Failed to fetch battery data: {err}") from err
+            raise UpdateFailed("Failed to fetch battery data") from None
 
 
 class FrankEnergieChargerCoordinator(FrankEnergieCoordinator):

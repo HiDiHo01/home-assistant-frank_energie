@@ -30,6 +30,7 @@ from custom_components.frank_energie.const import (
     DATA_ENODE_CHARGERS,
     DATA_ENODE_VEHICLES,
     DATA_USER,
+    DATA_USER_SMART_TRADING,
     DOMAIN,
     SERVICE_NAME_BATTERIES,
 )
@@ -49,6 +50,9 @@ from custom_components.frank_energie.repairs import (
     _issue_id,
     async_process_device_inventory,
 )
+from custom_components.frank_energie.smart_trading import SiteTrading
+
+from .test_contract_support import _trading_status
 
 pytestmark = pytest.mark.asyncio
 
@@ -133,6 +137,14 @@ def _enable_inventory_api(
     api = FrankEnergie(auth_token="test-token")
     monkeypatch.setattr(coordinator, "api", api)
     monkeypatch.setattr(coordinator, "_site_reference", "test-site")
+    if isinstance(coordinator, FrankEnergieBatteryCoordinator) and hasattr(
+        api, "user_smart_trading"
+    ):
+        monkeypatch.setitem(
+            coordinator.settings_coordinator.data,
+            DATA_USER_SMART_TRADING,
+            SiteTrading.from_result("test-site", _trading_status(True)),
+        )
     monkeypatch.setitem(
         coordinator.settings_coordinator.data,
         DATA_USER,

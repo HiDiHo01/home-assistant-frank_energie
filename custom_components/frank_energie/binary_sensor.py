@@ -39,6 +39,7 @@ from .const import (
     DATA_USER,
     DATA_USER_SMART_FEED_IN,
     DATA_USER_SMART_FEED_IN_FETCHED,
+    DATA_USER_SMART_TRADING,
     DOMAIN,
     ATTRIBUTION,
     ICON,
@@ -229,6 +230,39 @@ def _user_feature_attributes(
         }
 
     return attr_fn
+
+
+def _trading_state(data: FrankEnergieData) -> bool | None:
+    """Use account activation only on SDKs without the site query."""
+    trading = data.get(DATA_USER_SMART_TRADING)
+    if trading is None:
+        return _user_feature_state(data, "smartTrading")
+    return trading.activated
+
+
+def _trading_available(data: FrankEnergieData) -> bool:
+    """Report a failed site read as unavailable and a null root as unknown."""
+    trading = data.get(DATA_USER_SMART_TRADING)
+    return trading is None or trading.fetched
+
+
+def _trading_attributes(data: FrankEnergieData) -> dict[str, object]:
+    """Expose independent site flags without copying account identifiers."""
+    trading = data.get(DATA_USER_SMART_TRADING)
+    if trading is None:
+        return _user_feature_attributes("smartTrading")(data)
+    status = trading.status
+    if status is None:
+        return {}
+    attributes: dict[str, object] = {
+        "available_in_country": status.is_available_in_country,
+        "available_on_site": status.is_available_on_site,
+        "has_accepted_terms": status.has_accepted_terms,
+        "is_app_onboarding_available": status.is_app_onboarding_available,
+    }
+    if status.user_created_at is not None:
+        attributes["user_created_at"] = status.user_created_at.isoformat()
+    return attributes
 
 
 def _smart_hvac_available(data: FrankEnergieData) -> bool:
@@ -814,13 +848,9 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[
         authenticated=True,
         device_class=BinarySensorDeviceClass.RUNNING,
         service_name=SERVICE_NAME_USER,
-        value_fn=lambda data: _user_feature_state(
-            data,
-            "smartTrading",
-        ),
-        attr_fn=_user_feature_attributes(
-            "smartTrading",
-        ),
+        value_fn=_trading_state,
+        attr_fn=_trading_attributes,
+        available_fn=_trading_available,
     ),
     FrankEnergieBinarySensorDescription(
         key="smart_feed_in",

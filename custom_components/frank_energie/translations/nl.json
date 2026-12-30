@@ -1476,8 +1476,22 @@
               "true": "Ja"
             }
           },
-          "needs_subscription": {
-            "name": "Abonnement vereist",
+          "available_on_site": {
+            "name": "Beschikbaar op aansluiting",
+            "state": {
+              "false": "Nee",
+              "true": "Ja"
+            }
+          },
+          "has_accepted_terms": {
+            "name": "Voorwaarden geaccepteerd",
+            "state": {
+              "false": "Nee",
+              "true": "Ja"
+            }
+          },
+          "is_app_onboarding_available": {
+            "name": "Aanmelden via app beschikbaar",
             "state": {
               "false": "Nee",
               "true": "Ja"

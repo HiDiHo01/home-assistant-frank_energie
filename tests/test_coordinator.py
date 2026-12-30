@@ -3831,8 +3831,11 @@ async def test_battery_settings_refresh_interval_and_carry_over(
     assert api.smart_battery_settings.await_count == 4
 
 
-def _battery_coordinator_for(api, config_entry) -> FrankEnergieBatteryCoordinator:
-    """Battery coordinator whose details and sessions fetches return nothing."""
+def _battery_coordinator_for(
+    api: AsyncMock, config_entry: MockConfigEntry
+) -> FrankEnergieBatteryCoordinator:
+    """Model the account-only SDK with no battery details or sessions."""
+    api.user_smart_trading = None
     api.smart_battery_details.return_value = None
     api.smart_battery_sessions.return_value = None
     hass = MagicMock()
@@ -4251,9 +4254,9 @@ async def test_cancelled_battery_settings_request_records_nothing(
 
 @pytest.mark.asyncio
 async def test_battery_settings_failure_logs_only_the_error_type(
-    mock_config_entry, caplog
+    mock_config_entry: MockConfigEntry, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A failed settings fetch logs the error type, not upstream error text."""
+    """A failed settings fetch logs only the error type without battery or account data."""
     api = AsyncMock()
     api.smart_battery_settings.side_effect = RequestException(
         "upstream detail: account 12345"
@@ -4263,7 +4266,8 @@ async def test_battery_settings_failure_logs_only_the_error_type(
     with caplog.at_level(logging.DEBUG, logger="custom_components.frank_energie"):
         assert await _settings_after_refresh(coordinator, "bat_1") == {}
 
-    assert "Failed to fetch settings for battery bat_1: RequestException" in caplog.text
+    assert "Failed to fetch battery settings (RequestException)" in caplog.text
+    assert "bat_1" not in caplog.text
     assert "account 12345" not in caplog.text
 
 
