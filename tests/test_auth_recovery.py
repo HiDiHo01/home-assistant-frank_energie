@@ -307,6 +307,45 @@ async def test_settings_share_one_silent_login(
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
 
+@pytest.mark.parametrize("renewal_failure", [None, 503, 429])
+async def test_optional_trading_read_after_auth_recovery(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    renewal_failure: int | None,
+) -> None:
+    """Keep successful settings only when authentication recovery succeeds."""
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_ACCESS_TOKEN: _token(1)}
+    )
+    settings = _settings(hass, entry)
+    pair = {"authToken": _token(2), "refreshToken": _token(48)}
+    profile = {"data": {"me": {"countryCode": "NL"}}}
+    _respond(
+        aioclient_mock,
+        _SITES,
+        profile,
+        profile,
+        renewal_failure if renewal_failure else {"data": {"renewToken": pair}},
+    )
+    read = AsyncMock(side_effect=AuthRequiredException("expired"))
+    with patch.object(settings.api, "user_smart_trading", read, create=True):
+        await settings.async_refresh()
+    read.assert_awaited_once_with(site_reference="site-1")
+    assert _operations(aioclient_mock).count("RenewToken") == 1
+    if renewal_failure is not None:
+        assert not settings.last_update_success
+        return
+    assert settings.last_update_success
+    assert settings.data["user_sites"].reference == "site-1"
+    assert settings.data["user"].countryCode == "NL"
+    assert settings.data["user_smart_trading"].fetched is False
+    assert settings.data["user_smart_trading"].activated is None
+    assert entry.data[CONF_ACCESS_TOKEN] == pair["authToken"]
+    assert entry.data[CONF_TOKEN] == pair["refreshToken"]
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
 @pytest.mark.parametrize("missing", [False, True])
 @pytest.mark.parametrize("setup", [False, True])
 @pytest.mark.usefixtures("enable_custom_integrations")

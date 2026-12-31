@@ -192,6 +192,20 @@ not a hard-coded or environment-provided fallback. Verify unknown values
 are unavailable rather than silently treated as inactive, and that
 `CoordinatorEntity.available` follows the settings refresh state.
 
+
+### Site Smart Trading and inventory confirmation
+
+- Use an explicit SDK spec or absent method in legacy fixtures. A bare
+  `AsyncMock` fabricates callable capabilities and can prevent the intended
+  inventory request; verify the awaited scope and retain registry/history assertions.
+- Distinguish restored credentials without a replayed optional read from a
+  genuine authentication failure, shared cooldown or cancellation. Preserve
+  independent settings on `AuthenticationRestored`, with trading unavailable.
+- Check the same site and enrollment after inventory and after awaited battery
+  details, before publishing verified IDs or invoking Repairs. Regressions must
+  exercise a real settings change during details and prove absence counters,
+  registry IDs and prior steering history remain intact.
+
 ### Smart HVAC equipment and connection requests
 
 Register the Smart Heating service and its related sensors only after the

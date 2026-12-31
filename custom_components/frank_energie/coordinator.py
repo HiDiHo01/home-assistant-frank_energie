@@ -131,7 +131,7 @@ from .helpers import (
     known_site_contracts,
     price_cache_store,
 )
-from .api_coordinator import FrankEnergieApiCoordinator
+from .api_coordinator import AuthenticationRestored, FrankEnergieApiCoordinator
 from .rate_limit import AuthenticationUnavailable, rate_limit_update_failed
 from .mutation_queue import MutationQueue
 from .repairs import async_process_device_inventory
@@ -3267,6 +3267,8 @@ class FrankEnergieSettingsCoordinator(FrankEnergieCoordinator):
                 result = await self.async_api_call(
                     "user_smart_trading", read, site_reference=site
                 )
+        except AuthenticationRestored:
+            return SiteTrading(site)
         except (AuthException, AuthRequiredException):
             raise
         except RateLimitException as err:
@@ -4508,28 +4510,31 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
                 history[battery.id] = steering.reported
         return states, history
 
-    async def _fetch_enrolled_batteries(self) -> SmartBatteries | None:
+    def _site_trading_is_current(self, site: str | None, trading: SiteTrading) -> bool:
+        """Check that the enrollment authorizing an inventory has not changed."""
+        settings = self.settings_coordinator
+        return (
+            site == self.site_reference
+            and settings.last_update_success
+            and settings.data.get(DATA_USER_SMART_TRADING) == trading
+        )
+
+    async def _fetch_enrolled_batteries(
+        self, site: str | None, trading: SiteTrading | None
+    ) -> SmartBatteries | None:
         """Require current settings and confirmed activation for the selected site."""
         settings = self.settings_coordinator
         if not settings.last_update_success:
             return None
-        trading = settings.data.get(DATA_USER_SMART_TRADING)
         if trading is None:
             if callable(getattr(self.api, "user_smart_trading", None)):
                 return None
             enabled = self._is_smart_trading_enabled(settings.data.get(DATA_USER))
             return await self._fetch_smart_batteries(enabled)
-        site = self.site_reference
         if not site or trading.site_reference != site or trading.activated is not True:
             return None
         inventory = await self._fetch_smart_batteries(True, site_reference=site)
-        if (
-            site != self.site_reference
-            or not settings.last_update_success
-            or settings.data.get(DATA_USER_SMART_TRADING) != trading
-        ):
-            return None
-        return inventory
+        return inventory if self._site_trading_is_current(site, trading) else None
 
     async def _async_update_data(self) -> FrankEnergieData:
         """Fetch live battery resources and publish the accepted steering observations."""
@@ -4545,9 +4550,16 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
         start_date = today - timedelta(days=1)
 
         try:
-            fetched = await self._fetch_enrolled_batteries()
+            site = self.site_reference
+            trading = (self.settings_coordinator.data or {}).get(
+                DATA_USER_SMART_TRADING
+            )
+            fetched = await self._fetch_enrolled_batteries(site, trading)
             status_seen_at = datetime.now(ZoneInfo("UTC"))
             data_smart_batteries = _typed_battery_inventory(fetched)
+            previous_steering = {
+                key: replace(value) for key, value in self._battery_steering.items()
+            }
             positions = self._observe_battery_inventory(
                 data_smart_batteries, status_seen_at
             )
@@ -4559,6 +4571,16 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
             ) = await self._get_battery_data(
                 data_smart_batteries, start_date, tomorrow, positions
             )
+
+            if (
+                data_smart_batteries is not None
+                and trading is not None
+                and not self._site_trading_is_current(site, trading)
+            ):
+                self._battery_steering = previous_steering
+                raise UpdateFailed(
+                    "Smart Trading enrollment changed during battery refresh"
+                )
 
             if data_smart_batteries and data_smart_batteries.batteries:
                 self.update_interval = timedelta(

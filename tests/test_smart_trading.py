@@ -18,7 +18,12 @@ from python_frank_energie.exceptions import (
     RateLimitException,
     RequestException,
 )
-from python_frank_energie.models import SmartBatteries, SmartBattery, User
+from python_frank_energie.models import (
+    SmartBatteries,
+    SmartBattery,
+    SmartBatterySummary,
+    User,
+)
 
 from custom_components.frank_energie.const import (
     DATA_BATTERIES,
@@ -340,3 +345,59 @@ async def test_superseded_inventory_is_not_verified(
     assert batteries.data[DATA_BATTERIES] is None
     assert settings.data[DATA_USER_SMART_TRADING].activated is False
     api.smart_batteries.assert_awaited_once_with(site_reference="test-site")
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("inactive", [True, False])
+async def test_detail_overlap_does_not_confirm_battery_absence(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, inactive: bool
+) -> None:
+    """A settings change during details cannot verify a stale partial inventory."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    entry = _entry(hass)
+    api = _provider(True)
+    api.smart_batteries.return_value.batteries[
+        1
+    ].summary = SmartBatterySummary.from_dict(
+        {"lastKnownStatus": "CHARGE_SMART_HOME", "lastUpdate": "2027-01-02T09:00:00Z"}
+    )
+    await _setup(hass, entry, api)
+    batteries = entry.runtime_data.battery_coordinator
+    settings = entry.runtime_data.settings_coordinator
+    registry = er.async_get(hass)
+    battery_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_fixture-b_yesterday_total"
+    )
+    assert battery_id is not None
+    registered = registry.async_get(battery_id)
+    assert registered is not None
+    assert batteries.verified_inventory_ids == {"fixture-a", "fixture-b"}
+    previous = batteries.data
+    previous_report = batteries._battery_steering["fixture-b"].reported
+    assert previous_report is not None
+    api.smart_batteries.return_value = SmartBatteries([SmartBattery(id="fixture-a")])
+
+    async def detail(device_id: str) -> None:
+        """Refresh enrollment after the inventory but before its detail completes."""
+        assert device_id == "fixture-a"
+        api.user_smart_trading.return_value = (
+            _trading_status(False) if inactive else None
+        )
+        await settings.async_refresh()
+
+    api.smart_battery_details.side_effect = detail
+    try:
+        await batteries.async_refresh()
+        assert settings.last_update_success
+        assert settings.data[DATA_USER_SMART_TRADING].activated is (
+            False if inactive else None
+        )
+        assert not batteries.last_update_success
+        assert batteries.data is previous
+        assert batteries.verified_inventory_ids is None
+        assert batteries._battery_steering["fixture-b"].reported == previous_report
+        assert not entry.runtime_data.stale_device_absences
+        assert registry.async_get(battery_id).id == registered.id
+    finally:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
