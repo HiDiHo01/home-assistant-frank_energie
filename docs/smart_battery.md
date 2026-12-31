@@ -261,6 +261,10 @@ Both are inclusive Amsterdam calendar dates. Use the same date for yesterday,
 or request a whole billing period in one call. The SDK forwards both dates
 directly. Any maximum range depends on the provider.
 
+If the end date is in the future, the provider only returns results up to today.
+The response still shows the requested `end_date` and `period_days`, so the
+amounts cover fewer days than those suggest until the period has ended.
+
 The response contains the requested dates, their inclusive `period_days` count
 and a `batteries` object keyed by battery ID. Each battery has the five amounts
 for the **whole range** and the provider's daily sessions. To get all five
