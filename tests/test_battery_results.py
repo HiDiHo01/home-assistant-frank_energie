@@ -461,6 +461,28 @@ async def test_default_period_rolls_over_at_amsterdam_midnight(
     )
 
 
+@pytest.mark.parametrize(
+    ("reported_end", "visible"),
+    [
+        ("2027-01-02", True),  # the provider caps a future end date at today
+        ("2027-01-31", True),
+        ("2027-01-01", False),
+    ],
+)
+async def test_future_end_date_accepts_provider_cap(
+    hass: HomeAssistant, reported_end: str, visible: bool
+) -> None:
+    """A period that has not finished yet still publishes the results so far."""
+    entry = await _load_entry(hass)
+    with patch.object(
+        entry.runtime_data.battery_coordinator.api,
+        "smart_battery_sessions",
+        return_value=_report(start=_NEW_YEAR, end=reported_end, period_result=1.0),
+    ):
+        response = await _request(hass, entry, _NEW_YEAR, "2027-01-31")
+    assert (response["batteries"][_BATTERY] is not None) is visible
+
+
 async def test_action_reads_own_selection_and_accepts_explicit_pair(
     hass: HomeAssistant,
 ) -> None:

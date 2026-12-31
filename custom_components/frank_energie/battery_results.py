@@ -44,6 +44,11 @@ class BatteryPeriodPreset(StrEnum):
         return cls.MONTH_TO_DATE
 
 
+def _amsterdam_today() -> date:
+    """Return the current calendar date for the provider."""
+    return datetime.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+
+
 @dataclass(frozen=True, slots=True)
 class BatteryPeriod:
     """An inclusive range of Amsterdam calendar dates for one battery report."""
@@ -87,7 +92,7 @@ class BatteryPeriod:
         preset = entry.options.get(CONF_BATTERY_PERIOD)
         if (saved := cls.saved_pair(preset)) is not None:
             return saved
-        today = datetime.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+        today = _amsterdam_today()
         if preset == BatteryPeriodPreset.YESTERDAY:
             yesterday = today - timedelta(days=1)
             return cls(yesterday, yesterday)
@@ -98,10 +103,13 @@ class BatteryPeriod:
 
     def matches(self, data: SmartBatterySessions, battery_id: str) -> bool:
         """Check the device, reported bounds and daily rows before publishing."""
+        # The provider caps a future end date at today.
+        today = _amsterdam_today()
         return (
             data.device_id == battery_id
             and battery_day(data.period_start_date) in (None, self.start_date)
-            and battery_day(data.period_end_date) in (None, self.end_date)
+            and battery_day(data.period_end_date)
+            in (None, self.end_date, min(self.end_date, today))
             and all(
                 (day := battery_day(row.date)) is not None
                 and self.start_date <= day <= self.end_date
