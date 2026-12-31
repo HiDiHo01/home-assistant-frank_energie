@@ -34,6 +34,8 @@ from custom_components.frank_energie import FrankEnergieComponent, async_remove_
 from custom_components.frank_energie.config_flow import ConfigFlow
 from custom_components.frank_energie.const import (
     CONF_INTERVAL_STATISTICS,
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
     DATA_INVOICES,
     DATA_MONTH_SUMMARY,
     DATA_USAGE,
@@ -1087,6 +1089,12 @@ async def test_login_flows_show_rate_limit_and_recover(
     source: str,
 ) -> None:
     """All login forms preserve stored credentials and reuse cooldowns on retry."""
+    # Home Assistant only lets flows update entries already in the current format.
+    hass.config_entries.async_update_entry(
+        rate_entry,
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
+    )
     form_input = (
         {**USER_INPUT, CONF_INTERVAL_STATISTICS: 15}
         if source == "options"

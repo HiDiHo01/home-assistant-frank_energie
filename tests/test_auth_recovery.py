@@ -42,7 +42,11 @@ from python_frank_energie.exceptions import (
 from python_frank_energie.models import ContractPriceResolutionState
 from yarl import URL
 
-from custom_components.frank_energie.const import DOMAIN
+from custom_components.frank_energie.const import (
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+)
 from custom_components.frank_energie.coordinator import (
     FrankEnergieBatterySessionCoordinator,
     FrankEnergiePriceCoordinator,
@@ -71,6 +75,8 @@ def entry(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> MockConfigEntr
     freezer.move_to("2026-12-26 10:00:00+00:00")
     config = MockConfigEntry(
         domain=DOMAIN,
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
         unique_id="site-1",
         title="Test site",
         data={
