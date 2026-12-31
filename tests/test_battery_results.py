@@ -462,25 +462,39 @@ async def test_default_period_rolls_over_at_amsterdam_midnight(
 
 
 @pytest.mark.parametrize(
-    ("reported_end", "visible"),
+    ("start", "reported_end", "row_day", "visible"),
     [
-        ("2027-01-02", True),  # the provider caps a future end date at today
-        ("2027-01-31", True),
-        ("2027-01-01", False),
+        (_NEW_YEAR, "2027-01-02", "2027-01-02", True),  # capped at today
+        (_NEW_YEAR, "2027-01-31", None, True),
+        (_NEW_YEAR, "2027-01-01", None, False),
+        (_NEW_YEAR, "2027-01-02", "2027-01-03", False),  # row after the cap
+        ("2027-01-03", "2027-01-02", None, False),  # capped before the start
     ],
 )
 async def test_future_end_date_accepts_provider_cap(
-    hass: HomeAssistant, reported_end: str, visible: bool
+    hass: HomeAssistant,
+    start: str,
+    reported_end: str,
+    row_day: str | None,
+    visible: bool,
 ) -> None:
     """A period that has not finished yet still publishes the results so far."""
     entry = await _load_entry(hass)
+    rows = (
+        [SimpleNamespace(date=date.fromisoformat(row_day), result=1.0, status=None)]
+        if row_day
+        else []
+    )
     with patch.object(
         entry.runtime_data.battery_coordinator.api,
         "smart_battery_sessions",
-        return_value=_report(start=_NEW_YEAR, end=reported_end, period_result=1.0),
+        return_value=_report(
+            start=start, end=reported_end, period_result=1.0, sessions=rows
+        ),
     ):
-        response = await _request(hass, entry, _NEW_YEAR, "2027-01-31")
-    assert (response["batteries"][_BATTERY] is not None) is visible
+        response = await _request(hass, entry, start, "2027-01-31")
+    battery = response["batteries"][_BATTERY]
+    assert (battery["result"] if battery else None) == (1.0 if visible else None)
 
 
 async def test_action_reads_own_selection_and_accepts_explicit_pair(

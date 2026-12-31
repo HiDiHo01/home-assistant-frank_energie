@@ -104,15 +104,18 @@ class BatteryPeriod:
     def matches(self, data: SmartBatterySessions, battery_id: str) -> bool:
         """Check the device, reported bounds and daily rows before publishing."""
         # The provider caps a future end date at today.
-        today = _amsterdam_today()
+        last_day = min(self.end_date, _amsterdam_today())
+        reported_end = battery_day(data.period_end_date)
         return (
             data.device_id == battery_id
             and battery_day(data.period_start_date) in (None, self.start_date)
-            and battery_day(data.period_end_date)
-            in (None, self.end_date, min(self.end_date, today))
+            and (
+                reported_end in (None, self.end_date)
+                or (reported_end == last_day and last_day >= self.start_date)
+            )
             and all(
                 (day := battery_day(row.date)) is not None
-                and self.start_date <= day <= self.end_date
+                and self.start_date <= day <= last_day
                 for row in data.sessions
             )
         )
