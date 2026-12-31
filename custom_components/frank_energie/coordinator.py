@@ -4522,15 +4522,17 @@ class FrankEnergieBatteryCoordinator(FrankEnergieCoordinator):
     async def _fetch_enrolled_batteries(
         self, site: str | None, trading: SiteTrading | None
     ) -> SmartBatteries | None:
-        """Require current settings and confirmed activation for the selected site."""
+        """Preserve legacy independence; require current site activation otherwise."""
         settings = self.settings_coordinator
-        if not settings.last_update_success:
-            return None
         if trading is None:
             if callable(getattr(self.api, "user_smart_trading", None)):
                 return None
-            enabled = self._is_smart_trading_enabled(settings.data.get(DATA_USER))
+            enabled = self._is_smart_trading_enabled(
+                (settings.data or {}).get(DATA_USER)
+            )
             return await self._fetch_smart_batteries(enabled)
+        if not settings.last_update_success:
+            return None
         if not site or trading.site_reference != site or trading.activated is not True:
             return None
         inventory = await self._fetch_smart_batteries(True, site_reference=site)

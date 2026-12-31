@@ -198,6 +198,9 @@ are unavailable rather than silently treated as inactive, and that
 - Use an explicit SDK spec or absent method in legacy fixtures. A bare
   `AsyncMock` fabricates callable capabilities and can prevent the intended
   inventory request; verify the awaited scope and retain registry/history assertions.
+- Keep legacy account-only polling independent of a transient settings failure
+  when cached account activation is known; never use that fallback for
+  site-scoped SDKs. Test both branches with the same failed settings refresh.
 - Distinguish restored credentials without a replayed optional read from a
   genuine authentication failure, shared cooldown or cancellation. Preserve
   independent settings on `AuthenticationRestored`, with trading unavailable.

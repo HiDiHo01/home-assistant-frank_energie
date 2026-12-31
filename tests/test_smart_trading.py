@@ -401,3 +401,43 @@ async def test_detail_overlap_does_not_confirm_battery_absence(
     finally:
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_settings_failure_preserves_only_account_inventory(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, legacy: bool
+) -> None:
+    """Keep independent legacy polling but fail closed for site-scoped enrollment."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    api.user.return_value.smartTrading["isActivated"] = True
+    if legacy:
+        api.user_smart_trading = None
+    entry = _entry(hass)
+    await _setup(hass, entry, api)
+    settings = entry.runtime_data.settings_coordinator
+    batteries = entry.runtime_data.battery_coordinator
+    try:
+        assert settings.last_update_success
+        assert batteries.verified_inventory_ids == {"fixture-a", "fixture-b"}
+        api.smart_batteries.reset_mock()
+
+        cached = settings.data
+        api.UserSites.side_effect = TimeoutError()
+        await settings.async_refresh()
+        assert not settings.last_update_success
+        assert settings.data is cached
+        await batteries.async_refresh()
+        if legacy:
+            api.smart_batteries.assert_awaited_once_with()
+            assert batteries.data[DATA_BATTERIES] is not None
+            assert batteries.verified_inventory_ids == {"fixture-a", "fixture-b"}
+        else:
+            api.smart_batteries.assert_not_awaited()
+            assert batteries.data[DATA_BATTERIES] is None
+            assert batteries.verified_inventory_ids is None
+        assert not entry.runtime_data.stale_device_absences
+    finally:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
