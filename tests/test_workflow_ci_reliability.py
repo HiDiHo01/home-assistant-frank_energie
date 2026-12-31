@@ -470,9 +470,11 @@ def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> No
             "HA_VERSION": "2026.12.2",
             "CANDIDATE_SHA": candidate_sha,
             "POETRY_LOG": str(poetry_log),
+            "GITHUB_OUTPUT": str(tmp_path / "outputs"),
         },
     )
     assert result.returncode == 0, result.stderr
+    assert (tmp_path / "outputs").read_text(encoding="utf-8") == "solving=true\n"
     project = runner_temp / "latest-ha"
     for name in ("pyproject.toml", "poetry.lock"):
         assert (project / name).read_text(encoding="utf-8") == "unchanged minimum"

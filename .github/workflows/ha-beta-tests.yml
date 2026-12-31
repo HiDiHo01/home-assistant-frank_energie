@@ -1,5 +1,6 @@
-name: Home Assistant channel tests
+name: Home Assistant beta tests
 
+# The latest stable release is tested, and reported on, by ci.yaml.
 on:
   schedule:
     - cron: '43 1 * * *'
@@ -9,9 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Queue rather than cancel: a cancelled run would skip its failure report,
-  # and runs one at a time cannot both open a tracking issue.
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 env:
@@ -20,18 +19,20 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  test:
-    name: test (${{ matrix.channel }})
+  beta:
+    name: Beta Home Assistant
     permissions:
       contents: read
-      issues: write # File a tracking issue when a release breaks the integration
+    outputs:
+      version: ${{ steps.ha.outputs.version }}
+      # Set only when the release itself looks broken, not on a lookup outage.
+      stage: >-
+        ${{ steps.pytest.outcome == 'failure' && 'the tests'
+        || steps.install.outcome == 'failure' && 'dependency installation'
+        || steps.verify.outcome == 'failure' && 'the environment check'
+        || steps.resolve.outputs.solving == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # The channels Home Assistant publishes at version.home-assistant.io.
-        channel: [stable, beta]
     defaults:
       run:
         shell: bash
@@ -67,20 +68,19 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Look up the channel's Home Assistant version
+      - name: Look up the beta channel's Home Assistant version
         id: ha
         timeout-minutes: 2
-        env:
-          CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
-          version=$(curl -fsS "https://version.home-assistant.io/${CHANNEL}.json" | jq -r '.homeassistant.default')
+          version=$(curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json | jq -r '.homeassistant.default')
           if ! [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$ ]]; then
-            echo "::error::Unexpected ${CHANNEL} version: ${version}"
+            echo "::error::Unexpected beta version: ${version}"
             exit 1
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-          printf 'Home Assistant %s: %s\n' "$CHANNEL" "$version"
+          printf 'Home Assistant beta channel: %s\n' "$version"
 
       # pytest-homeassistant versions follow Home Assistant's, betas included,
       # but can trail a release. There is nothing to test against until then.
@@ -91,9 +91,15 @@ jobs:
           VERSION: ${{ steps.ha.outputs.version }}
         run: |
           set -euo pipefail
+          # Between betas the channel points at the stable release, which ci.yaml tests.
+          if [[ "$VERSION" != *b* ]]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No beta newer than the stable release, so there is nothing to test."
+            exit 0
+          fi
           # Only a 404 means "not published". Anything else unexpected fails, so
           # an outage is not mistaken for a release that is not out yet.
-          http_status=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pytest-homeassistant/${VERSION}/json") || {
+          http_status=$(curl --disable --proto '=https' --proto-redir '=https' -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pytest-homeassistant/${VERSION}/json") || {
             echo "::error::Could not reach PyPI"
             exit 1
           }
@@ -103,7 +109,7 @@ jobs:
               ;;
             404)
               echo "found=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::pytest-homeassistant ${VERSION} is not published yet, so this channel was not tested."
+              echo "::notice::pytest-homeassistant ${VERSION} is not published yet, so the beta was not tested."
               ;;
             *)
               echo "::error::PyPI answered HTTP ${http_status} for pytest-homeassistant ${VERSION}"
@@ -116,7 +122,8 @@ jobs:
         run: |
           python -m pip install --only-binary :all: 'poetry==2.5.1'
 
-      - name: Resolve isolated channel lock
+      - name: Resolve isolated beta lock
+        id: resolve
         if: steps.package.outputs.found == 'true'
         timeout-minutes: 10
         env:
@@ -124,7 +131,7 @@ jobs:
           HA_VERSION: ${{ steps.ha.outputs.version }}
         run: |
           set -euo pipefail
-          project="$RUNNER_TEMP/channel-ha"
+          project="$RUNNER_TEMP/beta-ha"
           mkdir "$project"
           cp pyproject.toml poetry.lock "$project/"
           # Honor Core's published AnyIO constraint, as the latest-release job does.
@@ -136,48 +143,71 @@ jobs:
             < "$project/core-package-constraints.txt")
           cd "$project"
           poetry env use python
+          echo "solving=true" >> "$GITHUB_OUTPUT"
           poetry add --group dev --lock \
             "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
+
+      - name: Install isolated beta dependencies
+        id: install
+        if: steps.package.outputs.found == 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/beta-ha"
           poetry sync --with dev --no-root --no-ansi
           poetry run python -m pip check
 
-      - name: Test against the channel's Home Assistant
+      - name: Verify beta environment
+        id: verify
         if: steps.package.outputs.found == 'true'
         env:
           HA_VERSION: ${{ steps.ha.outputs.version }}
         run: |
           set -euo pipefail
-          python="$RUNNER_TEMP/channel-ha/.venv/bin/python"
-          "$python" -c 'import sys; from importlib.metadata import version; sys.exit(version("homeassistant") != sys.argv[1])' "$HA_VERSION"
-          "$python" -m pytest tests -ra \
+          "$RUNNER_TEMP/beta-ha/.venv/bin/python" -c 'import sys; from importlib.metadata import version; sys.exit(version("homeassistant") != sys.argv[1])' "$HA_VERSION"
+
+      - name: Test beta Home Assistant
+        id: pytest
+        if: steps.package.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/beta-ha/.venv/bin/python" -m pytest tests -ra \
             -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning
 
-      - name: File a tracking issue on failure
-        if: failure()
+  report-beta-failure:
+    name: Report beta Home Assistant failure
+    needs: beta
+    if: >-
+      ${{ !cancelled() && needs.beta.outputs.stage != ''
+      && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      issues: write # File the tracking issue
+    concurrency:
+      # One at a time across refs, so two runs cannot both open an issue.
+      group: ha-beta-failure-issue
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - name: Checkout the reporting script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          persist-credentials: false
+      - name: File a tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
         env:
-          CHANNEL: ${{ matrix.channel }}
-          HA_VERSION: ${{ steps.ha.outputs.version }}
+          CHANNEL: beta
+          HA_VERSION: ${{ needs.beta.outputs.version }}
+          STAGE: ${{ needs.beta.outputs.stage }}
         with:
           script: |
-            const channel = process.env.CHANNEL;
-            const version = process.env.HA_VERSION || "unknown version";
-            const label = `ha-${channel}-failure`;
-            const { data: existing } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: "open",
-              labels: label,
-            });
-            if (existing.length > 0) {
-              console.log(`Open tracking issue already exists: #${existing[0].number}`);
-              return;
-            }
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `⚠️ HA ${channel}: tests are failing against the ${channel} Home Assistant release`,
-              labels: [label],
-              body: `The nightly channel tests failed against Home Assistant ${version} (${channel}). This usually means the integration breaks, or is about to, on that release.\n\nSee the [failed run](${runUrl}) for details. Close this issue once it is resolved.`,
-            });
+            const report = require("./.github/helpers/report_ha_failure.js");
+            await report({ github, context });
