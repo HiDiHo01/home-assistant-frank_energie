@@ -119,7 +119,11 @@ def test_release_failures_are_reported_from_a_separate_job(
     assert job["permissions"] == {"contents": "read", "issues": "write"}
     assert f"needs.{tested}.outputs.stage != ''" in job["if"]
     assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "github.event_name == 'schedule'" in job["if"]
+    assert "github.event_name == 'workflow_dispatch'" in job["if"]
     assert job["concurrency"]["group"] == f"ha-{channel}-failure-issue"
+    assert job["concurrency"]["queue"] == "max"
+    assert job["concurrency"]["cancel-in-progress"] is False
     assert job["steps"][-1]["env"]["CHANNEL"] == channel
     assert "report_ha_failure.js" in job["steps"][-1]["with"]["script"]
 
@@ -134,21 +138,116 @@ def test_pull_requests_do_not_file_stable_issues() -> None:
     assert "pull_request" not in condition
 
 
-@pytest.mark.parametrize(("open_issues", "created"), [([], 1), ([{"number": 7}], 0)])
-def test_failure_opens_one_tracking_issue_per_channel(
-    open_issues: list[dict[str, int]], created: int
+def test_scheduled_release_runs_are_not_superseded_by_pushes() -> None:
+    """Retain release reports even if a newer push/PR starts."""
+    stable = _read_workflow("ci.yaml")["concurrency"]
+    assert "github.run_id" in stable["group"]
+    assert "github.event_name == 'schedule'" in stable["group"]
+    assert "github.event_name == 'workflow_dispatch'" in stable["group"]
+    beta = _read_workflow(_BETA)["concurrency"]
+    assert beta["queue"] == "max"
+    assert beta["cancel-in-progress"] is False
+
+
+def test_beta_validation_artifact_records_exact_environment() -> None:
+    """Require the same environment and auditable candidate as stable CI."""
+    verification = str(_named_step(_BETA, "beta", "Verify beta environment")["run"])
+    for package in (
+        "homeassistant",
+        "pytest-homeassistant",
+        "python-frank-energie",
+        "anyio",
+    ):
+        assert package in verification
+    assert "(3, 14, 10)" in verification
+    resolve = str(_named_step(_BETA, "beta", "Resolve isolated beta lock")["run"])
+    assert "git rev-parse HEAD" in resolve
+    assert "poetry check --lock" in resolve
+    artifact = _named_step(_BETA, "beta", "Upload beta validation evidence")
+    for filename in (
+        "candidate-sha.txt",
+        "home-assistant-version.txt",
+        "anyio-pin.txt",
+        "environment.txt",
+        "poetry.lock",
+        "pytest-results.xml",
+    ):
+        assert filename in artifact["with"]["path"]
+
+
+@pytest.mark.parametrize(
+    ("case", "created", "commented", "labels"),
+    [
+        ({"issues": []}, 1, 0, 0),
+        ({"issues": [], "missing": True}, 1, 0, 1),
+        ({"issues": [], "missing": True, "race": True}, 1, 0, 1),
+        ({"issues": [{"number": 7, "pull_request": {}}]}, 1, 0, 0),
+        ({"issues": [{"number": 7, "body": "older failure"}]}, 0, 1, 0),
+        (
+            {
+                "issues": [
+                    {"number": 7, "body": "<!-- ha-failure:2027.1.0b0:the tests -->"}
+                ]
+            },
+            0,
+            0,
+            0,
+        ),
+        (
+            {
+                "issues": [{"number": 7}],
+                "comments": [{"body": "<!-- ha-failure:2027.1.0b0:the tests -->"}],
+            },
+            0,
+            0,
+            0,
+        ),
+        (
+            {
+                "issues": [{"number": 7}],
+                "comments": [
+                    {"body": "<!-- ha-failure:2027.1.0b0:dependency resolution -->"}
+                ],
+            },
+            0,
+            1,
+            0,
+        ),
+    ],
+)
+def test_failure_tracking_is_idempotent(
+    case: dict[str, object], created: int, commented: int, labels: int
 ) -> None:
-    """Run the real reporting script against a stub GitHub client."""
-    harness = f"""
+    """Run the actual reporter against a stateful, paginated GitHub stub."""
+    harness = rf"""
 const report = require({json.dumps(str(_HELPER))});
-const created = [];
-const github = {{ rest: {{ issues: {{
-  listForRepo: async () => ({{ data: {json.dumps(open_issues)} }}),
-  create: async (issue) => created.push(issue),
-}} }} }};
+const fixture = {json.dumps(case)};
+const output = {{ created: [], commented: [], labels: [], listed: [] }};
+let missing = fixture.missing;
+const api = {{
+  getLabel: async () => {{
+    if (missing) throw {{ status: 404 }};
+  }},
+  createLabel: async (label) => {{
+    output.labels.push(label);
+    missing = false;
+    if (fixture.race) throw {{ status: 422 }};
+  }},
+  listForRepo: async () => fixture.issues,
+  listComments: async () => fixture.comments || [],
+  create: async (issue) => output.created.push(issue),
+  createComment: async (comment) => output.commented.push(comment),
+}};
+const github = {{
+  rest: {{ issues: api }},
+  paginate: async (method, params) => {{
+    output.listed.push(params);
+    return method(params);
+  }},
+}};
 const context = {{ repo: {{ owner: "o", repo: "r" }}, serverUrl: "https://x", runId: 1 }};
 report({{ github, context }}).then(
-  () => process.stdout.write("\\nRESULT" + JSON.stringify(created)));
+  () => process.stdout.write("\nRESULT" + JSON.stringify(output)));
 """
     result = subprocess.run(
         ["node", "-e", harness],
@@ -159,10 +258,14 @@ report({{ github, context }}).then(
         timeout=10,
         check=True,
     )
-    issues = json.loads(result.stdout.rsplit("RESULT", 1)[1])
-    assert len(issues) == created
-    if issues:
-        assert issues[0]["labels"] == ["ha-beta-failure"]
-        assert "2027.1.0b0" in issues[0]["body"]
-        assert "during the tests" in issues[0]["body"]
-        assert "https://x/o/r/actions/runs/1" in issues[0]["body"]
+    output = json.loads(result.stdout.rsplit("RESULT", 1)[1])
+    assert len(output["created"]) == created
+    assert len(output["commented"]) == commented
+    assert len(output["labels"]) == labels
+    assert output["listed"][0]["labels"] == "ha-beta-failure"
+    for issue in output["created"]:
+        assert issue["labels"] == ["ha-beta-failure"]
+    for entry in output["created"] + output["commented"]:
+        assert "2027.1.0b0" in entry["body"]
+        assert "during the tests" in entry["body"]
+        assert "https://x/o/r/actions/runs/1" in entry["body"]

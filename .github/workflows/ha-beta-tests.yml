@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 env:
@@ -51,6 +52,8 @@ jobs:
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
             version.home-assistant.io:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
@@ -76,7 +79,7 @@ jobs:
           version=$(curl --disable --proto '=https' --proto-redir '=https' -fsS \
             https://version.home-assistant.io/beta.json | jq -r '.homeassistant.default')
           if ! [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$ ]]; then
-            echo "::error::Unexpected beta version: ${version}"
+            echo "::error::Unexpected beta version"
             exit 1
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -129,11 +132,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HA_VERSION: ${{ steps.ha.outputs.version }}
+          CANDIDATE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           project="$RUNNER_TEMP/beta-ha"
           mkdir "$project"
           cp pyproject.toml poetry.lock "$project/"
+          printf '%s\n' "$CANDIDATE_SHA" > "$project/candidate-sha.txt"
+          printf '%s\n' "$HA_VERSION" > "$project/home-assistant-version.txt"
           # Honor Core's published AnyIO constraint, as the latest-release job does.
           gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
             "repos/home-assistant/core/contents/homeassistant/package_constraints.txt?ref=$HA_VERSION" \
@@ -141,11 +148,16 @@ jobs:
           unset GH_TOKEN
           anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
             < "$project/core-package-constraints.txt")
-          cd "$project"
-          poetry env use python
-          echo "solving=true" >> "$GITHUB_OUTPUT"
-          poetry add --group dev --lock \
-            "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
+          printf '%s\n' "$anyio_pin" > "$project/anyio-pin.txt"
+          (
+            cd "$project"
+            poetry env use python
+            echo "solving=true" >> "$GITHUB_OUTPUT"
+            poetry add --group dev --lock \
+              "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
+            poetry check --lock
+          )
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
 
       - name: Install isolated beta dependencies
         id: install
@@ -164,7 +176,29 @@ jobs:
           HA_VERSION: ${{ steps.ha.outputs.version }}
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/beta-ha/.venv/bin/python" -c 'import sys; from importlib.metadata import version; sys.exit(version("homeassistant") != sys.argv[1])' "$HA_VERSION"
+          "$RUNNER_TEMP/beta-ha/.venv/bin/python" - "$HA_VERSION" "$RUNNER_TEMP/beta-ha/anyio-pin.txt" <<'PY' | tee "$RUNNER_TEMP/beta-ha/environment.txt"
+          """Verify installed Core, test plugin, SDK, and supported interpreter."""
+          import sys
+          from importlib import import_module
+          from importlib.metadata import version
+          from pathlib import Path
+
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit('Home Assistant CI requires Python 3.14.10.')
+          expected = sys.argv[1]
+          for package in ('homeassistant', 'pytest-homeassistant'):
+              if version(package) != expected:
+                  raise SystemExit(f'{package} must be {expected}, got {version(package)}.')
+          expected_anyio = Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+          actual_anyio = f"anyio=={version('anyio')}"
+          if actual_anyio != expected_anyio:
+              raise SystemExit(f'Expected Core constraint {expected_anyio}, got {actual_anyio}.')
+          import_module('homeassistant.core')
+          import_module('pytest_homeassistant')
+          print(f'Python: {sys.version.split()[0]}')
+          for package in ('homeassistant', 'pytest-homeassistant', 'pytest', 'python-frank-energie', 'anyio'):
+              print(f'{package}: {version(package)}')
+          PY
 
       - name: Test beta Home Assistant
         id: pytest
@@ -172,20 +206,41 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/beta-ha/.venv/bin/python" -m pytest tests -ra \
-            -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning
+            -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml="$RUNNER_TEMP/beta-ha/pytest-results.xml"
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
+
+      - name: Upload beta validation evidence
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-home-assistant-${{ steps.ha.outputs.version }}
+          path: |
+            ${{ runner.temp }}/beta-ha/pyproject.toml
+            ${{ runner.temp }}/beta-ha/poetry.lock
+            ${{ runner.temp }}/beta-ha/candidate-sha.txt
+            ${{ runner.temp }}/beta-ha/home-assistant-version.txt
+            ${{ runner.temp }}/beta-ha/core-package-constraints.txt
+            ${{ runner.temp }}/beta-ha/anyio-pin.txt
+            ${{ runner.temp }}/beta-ha/environment.txt
+            ${{ runner.temp }}/beta-ha/pytest-results.xml
+          if-no-files-found: error
+          retention-days: 14
 
   report-beta-failure:
     name: Report beta Home Assistant failure
     needs: beta
     if: >-
       ${{ !cancelled() && needs.beta.outputs.stage != ''
-      && github.ref == 'refs/heads/main' }}
+      && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       issues: write # File the tracking issue
     concurrency:
       # One at a time across refs, so two runs cannot both open an issue.
       group: ha-beta-failure-issue
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5

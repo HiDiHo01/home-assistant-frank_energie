@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Preserve scheduled/manual release reports even when a push supersedes a PR run.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || 'change' }}
   cancel-in-progress: true
 
 env:
@@ -526,6 +527,7 @@ jobs:
     concurrency:
       # One at a time across refs, so two runs cannot both open an issue.
       group: ha-stable-failure-issue
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
