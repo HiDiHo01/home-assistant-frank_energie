@@ -59,6 +59,12 @@ If all meaningful changes are already present with equivalent behavior, cite the
 
 Apply the [external CI download transport policy](../../../AGENTS.md#external-ci-download-transport-security). Inspect the effective curl argument list, HTTPS-only initial and redirect schemes, TLS verification, credential forwarding, egress limits and hash-before-execution ordering. Require real loopback curl regression evidence, not just string matching. Verify the final-head scanner finding separately from the Quality Gate.
 
+### Scheduled release checks and tracking issues
+
+- Keep scheduled/manual release runs separate from superseding push/PR runs. Use bounded GitHub Actions `queue: max` for serialized reporters rather than assuming `cancel-in-progress: false` retains pending jobs.
+- Provision channel labels idempotently; filter pull requests from paginated issue listings and record a new release/stage on the existing tracking issue once. Test missing labels, creation races, repeated failures and existing PRs using a stub client; never file real issues as a test.
+- For additional HA release channels, verify the exact Core/test-plugin/interpreter and constraint versions, preserve the committed lock, and retain the generated lock, candidate SHA, environment report and JUnit results. Test new HTTPS metadata commands with the real curl flags against loopback certificates, including failure to trust TLS and non-followed redirects.
+
 ## Retrieving SonarQube Cloud findings
 
 Compare the current GitHub PR head SHA with the revision analyzed for that

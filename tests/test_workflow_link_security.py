@@ -100,6 +100,8 @@ class _RecordingServer(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     """Return a controlled response without logging credentials."""
 
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self) -> None:
         """Record the request and return the configured response."""
         server = cast(_RecordingServer, self.server)
@@ -107,6 +109,7 @@ class _Handler(BaseHTTPRequestHandler):
         if server.redirect is not None:
             self.send_response(302)
             self.send_header("Location", server.redirect)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         self.send_response(200)
@@ -283,3 +286,65 @@ def test_bad_archive_digest_stops_actual_install_script(
         assert not (tmp_path / "lychee-extract").exists()
         assert not (tmp_path / "lychee-bin").exists()
         assert not (tmp_path / "github-path").exists()
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "step"),
+    [
+        (
+            "ci.yaml",
+            "latest-home-assistant",
+            "Require the matching pytest-homeassistant release",
+        ),
+        (
+            "ha-beta-tests.yml",
+            "beta",
+            "Look up the beta channel's Home Assistant version",
+        ),
+        ("ha-beta-tests.yml", "beta", "Check pytest-homeassistant has that version"),
+    ],
+)
+def test_release_metadata_curl_transport(
+    workflow: str,
+    job: str,
+    step: str,
+    test_certificate: tuple[Path, Path],
+) -> None:
+    """Exercise the actual metadata curl flags against loopback HTTPS and HTTP."""
+    from tests.test_workflow_ci_reliability import _named_step
+
+    script = str(_named_step(workflow, job, step)["run"]).replace("\\\n", " ")
+    command = re.search(r'curl --disable[^\n]+?(?=\s+"?https://)', script)
+    assert command is not None
+    args = shlex.split(command.group())
+    assert args[:2] == ["curl", "--disable"]
+    for option in ("--proto", "--proto-redir"):
+        assert args[args.index(option) + 1] == "=https"
+    assert not {"--location", "-L", "--insecure", "-k", "--location-trusted"} & set(
+        args
+    )
+
+    def invoke(url: str, *, trusted: bool = True) -> subprocess.CompletedProcess[str]:
+        """Run real curl with a local synthetic certificate and no proxy."""
+        trust = ["--cacert", str(test_certificate[0])] if trusted else []
+        return subprocess.run(
+            [*args, "--noproxy", "*", *trust, url],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    with _https_server(test_certificate) as source:
+        assert invoke(_url(source)).returncode == 0
+        assert invoke(_url(source), trusted=False).returncode == 60
+        assert source.authorizations == [None]
+    with socket.socket() as sink:
+        sink.bind(("127.0.0.1", 0))
+        sink.listen()
+        target = f"http://127.0.0.1:{sink.getsockname()[1]}/metadata"
+        assert invoke(target).returncode == 1
+        with _https_server(test_certificate, target) as source:
+            # Metadata calls deliberately do not follow redirects at all.
+            assert invoke(_url(source)).returncode == 0
+        assert not select.select([sink], [], [], 0)[0]
