@@ -1,0 +1,183 @@
+name: Home Assistant channel tests
+
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Queue rather than cancel: a cancelled run would skip its failure report,
+  # and runs one at a time cannot both open a tracking issue.
+  cancel-in-progress: false
+
+env:
+  POETRY_NO_INTERACTION: "1"
+  POETRY_VIRTUALENVS_IN_PROJECT: "true"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  test:
+    name: test (${{ matrix.channel }})
+    permissions:
+      contents: read
+      issues: write # File a tracking issue when a release breaks the integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The channels Home Assistant publishes at version.home-assistant.io.
+        channel: [stable, beta]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            raw.githubusercontent.com:443
+            github.com:443
+            nodejs.org:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            version.home-assistant.io:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          persist-credentials: false
+
+      - name: Set up supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # @v6
+        with:
+          python-version: '3.14.10'
+
+      - name: Set up Node.js for workflow script regression tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # @v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Look up the channel's Home Assistant version
+        id: ha
+        timeout-minutes: 2
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          version=$(curl -fsS "https://version.home-assistant.io/${CHANNEL}.json" | jq -r '.homeassistant.default')
+          if ! [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$ ]]; then
+            echo "::error::Unexpected ${CHANNEL} version: ${version}"
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'Home Assistant %s: %s\n' "$CHANNEL" "$version"
+
+      # pytest-homeassistant versions follow Home Assistant's, betas included,
+      # but can trail a release. There is nothing to test against until then.
+      - name: Check pytest-homeassistant has that version
+        id: package
+        timeout-minutes: 2
+        env:
+          VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Only a 404 means "not published". Anything else unexpected fails, so
+          # an outage is not mistaken for a release that is not out yet.
+          http_status=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pytest-homeassistant/${VERSION}/json") || {
+            echo "::error::Could not reach PyPI"
+            exit 1
+          }
+          case "$http_status" in
+            200)
+              echo "found=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::pytest-homeassistant ${VERSION} is not published yet, so this channel was not tested."
+              ;;
+            *)
+              echo "::error::PyPI answered HTTP ${http_status} for pytest-homeassistant ${VERSION}"
+              exit 1
+              ;;
+          esac
+
+      - name: Install Poetry
+        if: steps.package.outputs.found == 'true'
+        run: |
+          python -m pip install --only-binary :all: 'poetry==2.5.1'
+
+      - name: Resolve isolated channel lock
+        if: steps.package.outputs.found == 'true'
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/channel-ha"
+          mkdir "$project"
+          cp pyproject.toml poetry.lock "$project/"
+          # Honor Core's published AnyIO constraint, as the latest-release job does.
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/home-assistant/core/contents/homeassistant/package_constraints.txt?ref=$HA_VERSION" \
+            > "$project/core-package-constraints.txt"
+          unset GH_TOKEN
+          anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
+            < "$project/core-package-constraints.txt")
+          cd "$project"
+          poetry env use python
+          poetry add --group dev --lock \
+            "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
+          poetry sync --with dev --no-root --no-ansi
+          poetry run python -m pip check
+
+      - name: Test against the channel's Home Assistant
+        if: steps.package.outputs.found == 'true'
+        env:
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          python="$RUNNER_TEMP/channel-ha/.venv/bin/python"
+          "$python" -c 'import sys; from importlib.metadata import version; sys.exit(version("homeassistant") != sys.argv[1])' "$HA_VERSION"
+          "$python" -m pytest tests -ra \
+            -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning
+
+      - name: File a tracking issue on failure
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        with:
+          script: |
+            const channel = process.env.CHANNEL;
+            const version = process.env.HA_VERSION || "unknown version";
+            const label = `ha-${channel}-failure`;
+            const { data: existing } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              labels: label,
+            });
+            if (existing.length > 0) {
+              console.log(`Open tracking issue already exists: #${existing[0].number}`);
+              return;
+            }
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `⚠️ HA ${channel}: tests are failing against the ${channel} Home Assistant release`,
+              labels: [label],
+              body: `The nightly channel tests failed against Home Assistant ${version} (${channel}). This usually means the integration breaks, or is about to, on that release.\n\nSee the [failed run](${runUrl}) for details. Close this issue once it is resolved.`,
+            });
