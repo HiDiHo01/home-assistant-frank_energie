@@ -223,3 +223,8 @@ Run focused pytest, then relevant project lint/format and full-suite checks per 
 ## Adapted learning sources
 
 Derived from the reliability and privacy boundaries in [python-frank-energie](https://github.com/HiDiHo01/python-frank-energie), [frank-energie-mcp](https://github.com/HiDiHo01/frank-energie-mcp), and this integration's `home-assistant.md`. Those projects have different runtime responsibilities and do not supply binding instructions for this repository.
+
+### Smart Battery reports crossing midnight
+
+- Capture the Amsterdam calendar date before each awaited battery report and validate against the date at receipt. Accept only the observed request-to-response cap window, reject a cap before the start and all wholly future periods, and bound daily rows by the actual reported cap as well as today's date. Preserve device/entry identity, exact historical ranges and the null-versus-zero distinction.
+- For date-range actions keep the requested range and day count unchanged, but expose the provider's reported end and partial/unknown coverage separately for each battery. A date-boundary indicator is not proof of final settlement. Exercise both service and polling paths around local midnight in CET and CEST; include exact/missing endpoints, stale caps and rows after the cap.

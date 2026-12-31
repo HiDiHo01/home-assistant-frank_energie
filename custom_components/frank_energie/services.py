@@ -25,7 +25,12 @@ from python_frank_energie.exceptions import (
     RateLimitException,
 )
 
-from .battery_results import BatteryPeriod, battery_range_result, current_battery_ids
+from .battery_results import (
+    BatteryPeriod,
+    amsterdam_today,
+    battery_range_result,
+    current_battery_ids,
+)
 from .const import (
     DATA_DELIVERY_SITE,
     DATA_ELECTRICITY,
@@ -186,6 +191,7 @@ async def _async_get_battery_results(call: ServiceCall) -> ServiceResponse:
     for battery_id in results:
         if api_maintenance_active(datetime.now(UTC)):
             break
+        requested_on = amsterdam_today()
         try:
             data = await coordinator.async_api_call(
                 "smart_battery_sessions",
@@ -210,7 +216,9 @@ async def _async_get_battery_results(call: ServiceCall) -> ServiceResponse:
                 "Smart Battery date-range results unavailable (%s)", type(err).__name__
             )
             continue
-        results[battery_id] = battery_range_result(data, battery_id, period)
+        results[battery_id] = battery_range_result(
+            data, battery_id, period, requested_on=requested_on
+        )
 
     return {
         "start_date": period.start_date.isoformat(),
