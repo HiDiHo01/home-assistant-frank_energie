@@ -192,6 +192,34 @@ not a hard-coded or environment-provided fallback. Verify unknown values
 are unavailable rather than silently treated as inactive, and that
 `CoordinatorEntity.available` follows the settings refresh state.
 
+
+### Site Smart Trading and inventory confirmation
+
+- Use an explicit SDK spec or absent method in legacy fixtures. A bare
+  `AsyncMock` fabricates callable capabilities and can prevent the intended
+  inventory request; verify the awaited scope and retain registry/history assertions.
+- Keep legacy account-only polling independent of a transient settings failure
+  when cached account activation is known; never use that fallback for
+  site-scoped SDKs. Test both branches with the same failed settings refresh.
+- Distinguish restored credentials without a replayed optional read from a
+  genuine authentication failure, shared cooldown or cancellation. Preserve
+  independent settings on `AuthenticationRestored`, with trading unavailable.
+- Check the same site and enrollment after inventory and after awaited battery
+  details, before publishing verified IDs or invoking Repairs. Regressions must
+  exercise a real settings change during details and prove absence counters,
+  registry IDs and prior steering history remain intact.
+- Invalidate enrollment authorization before the settings refresh awaits any
+  request; verify its generation both before inventory and before committing
+  settings cache timestamps or Repairs. Test an uncommitted settings refresh,
+  not just a changed completed snapshot. Drain cancelled/failed sibling tasks
+  before restoring steering observations; preserve mutation invalidation and
+  request-order metadata rather than rolling back unrelated cache changes.
+- At optional SDK read/decoding boundaries, retain independent resources on
+  network and malformed-response exceptions; propagate cancellation, genuine
+  authentication and shared backoff. Preserve legacy account-only inventory
+  failure semantics and its prior Repairs snapshot. Log exception types, not
+  raw payloads.
+
 ### Smart HVAC equipment and connection requests
 
 Register the Smart Heating service and its related sensors only after the

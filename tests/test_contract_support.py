@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from inspect import iscoroutinefunction
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 from zoneinfo import ZoneInfo
 
@@ -13,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from python_frank_energie import FrankEnergie
+from python_frank_energie import FrankEnergie, models
 from python_frank_energie.exceptions import RequestException
 from python_frank_energie.models import (
     MarketPrices,
@@ -52,6 +53,7 @@ from custom_components.frank_energie.helpers import (
     service_device_info,
 )
 from custom_components.frank_energie.sensor import SENSOR_TYPES, FrankEnergieSensor
+from custom_components.frank_energie.smart_trading import TradingStatus
 
 CONTRACT_CASES = [("ELECTRICITY",), ("GAS",), ("ELECTRICITY", "GAS")]
 AMSTERDAM = ZoneInfo(TIMEZONE_AMSTERDAM)
@@ -91,6 +93,19 @@ def _market_prices(
         electricity=commodity("ELECTRICITY", resolution, 0.25),
         gas=commodity("GAS", 60, 1.2),
         energy_country="NL",
+    )
+
+
+def _trading_status(active: bool) -> TradingStatus:
+    """Use the SDK model when installed and its typed fields on the older pin."""
+    model = getattr(models, "UserSmartTradingStatus", SimpleNamespace)
+    return model(
+        is_activated=active,
+        has_accepted_terms=active,
+        is_app_onboarding_available=True,
+        is_available_in_country=True,
+        is_available_on_site=active,
+        user_created_at=datetime(2026, 9, 2, 14, 5, 6, 123456, UTC) if active else None,
     )
 
 
@@ -279,6 +294,7 @@ async def test_battery_period_date_controls_follow_the_site_through_reload(
     api.user.return_value = User.from_dict(
         {"data": {"me": {"countryCode": "NL", "smartTrading": {"isActivated": True}}}}
     )
+    api.user_smart_trading = AsyncMock(return_value=_trading_status(True))
     ids = ("battery-a", "battery-b")
     finalized = {ids[1]}
     api.smart_batteries.return_value = SmartBatteries([])

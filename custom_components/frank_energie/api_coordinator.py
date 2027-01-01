@@ -58,6 +58,10 @@ def _login_rejected(error: AuthException | AuthRequiredException) -> bool:
     )
 
 
+class AuthenticationRestored(UpdateFailed):
+    """Credentials recovered, but the original operation was not replayed."""
+
+
 class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
     """Run provider calls against the single client owned by a config entry."""
 
@@ -184,7 +188,9 @@ class FrankEnergieApiCoordinator[T](DataUpdateCoordinator[T]):
 
         await self._try_renew_token(previous, login=login)
         if resource not in _RETRYABLE_READS:
-            raise UpdateFailed("Authentication restored. Retry the operation.")
+            raise AuthenticationRestored(
+                "Authentication restored. Retry the operation."
+            )
         try:
             return await self._request(resource, request)
         except (AuthException, AuthRequiredException):

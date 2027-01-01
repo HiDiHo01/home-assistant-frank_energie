@@ -3725,6 +3725,7 @@ async def test_registered_steering_sensors_keep_history_by_id_across_polls(
 
     from homeassistant.helpers import device_registry as dr
     from pytest_homeassistant.common import MockEntityPlatform
+    from python_frank_energie import FrankEnergie
 
     from custom_components.frank_energie.coordinator import (
         FrankEnergieBatteryCoordinator,
@@ -3741,7 +3742,10 @@ async def test_registered_steering_sensors_keep_history_by_id_across_polls(
         domain=const.DOMAIN, unique_id="site-a", data={"site_reference": "site-a"}
     )
     entry.add_to_hass(hass)
-    api = AsyncMock()
+    api = AsyncMock(spec=FrankEnergie)
+    # Model the account-only SDK even when tests run with the new client.
+    api.user_smart_trading = None
+    api.is_authenticated = True
     api.smart_battery_details.return_value = None
     api.smart_battery_sessions.return_value = None
     api.smart_battery_settings.return_value = None
@@ -3772,6 +3776,7 @@ async def test_registered_steering_sensors_keep_history_by_id_across_polls(
         reordered,
     ]
     await coordinator.async_refresh()
+    api.smart_batteries.assert_awaited_once_with()
     added: list[SensorEntity] = []
     _async_setup_smart_battery_sensors(hass, entry, added.extend)
     platform = MockEntityPlatform(hass, domain="sensor", platform_name=const.DOMAIN)

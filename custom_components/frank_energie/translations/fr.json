@@ -182,8 +182,22 @@
               "true": "Oui"
             }
           },
-          "needs_subscription": {
-            "name": "Abonnement requis",
+          "available_on_site": {
+            "name": "Disponible sur le site de livraison",
+            "state": {
+              "false": "Non",
+              "true": "Oui"
+            }
+          },
+          "has_accepted_terms": {
+            "name": "Conditions acceptées",
+            "state": {
+              "false": "Non",
+              "true": "Oui"
+            }
+          },
+          "is_app_onboarding_available": {
+            "name": "Inscription disponible dans l’application",
             "state": {
               "false": "Non",
               "true": "Oui"
