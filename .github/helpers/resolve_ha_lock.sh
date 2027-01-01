@@ -9,10 +9,18 @@ if poetry add --group dev --lock --no-ansi "$@" > "$log" 2>&1; then
 else
   status=$?
   cat "$log"
-  # Poetry's conflict explanation ends in "version solving failed.".
+  # Poetry 2.5.1 can indent numbered derivations and split the conclusion
+  # over lines. Require a conflict explanation within one paragraph.
   # Never classify a network/index failure or unknown exception as a conflict.
-  if grep -Eq '^(Because|So, because) .*version solving failed\.[[:space:]]*$' "$log" &&
-      ! grep -Eiq 'timed? out|timeout|connection|network|HTTP[^[:alnum:]]*[45][0-9]{2}|could not reach|temporary failure|traceback' "$log"; then
+  if awk '
+    /^[[:blank:]]*$/ { explanation = 0 }
+    /^[[:blank:]]*(\([0-9]+\)[[:blank:]]*)?(Because[[:blank:]]|So,[[:blank:]]+because[[:blank:]]|Thus,[[:blank:]]+)/ {
+      explanation = 1
+    }
+    explanation && /version solving failed\.?[[:blank:]]*$/ { found = 1 }
+    END { exit !found }
+  ' "$log" &&
+      ! grep -Eiq 'timed? out|read timeout|connect timeout|connection (error|refused|reset|aborted|broken)|network (error|failure|is unreachable)|HTTP[^[:alnum:]]*[45][0-9]{2}|could not reach|could not connect|failed to establish|all attempts to connect|temporary failure|traceback' "$log"; then
     printf 'conflict\n' > resolver-status.txt
     echo "conflict=true" >> "$GITHUB_OUTPUT"
   else
