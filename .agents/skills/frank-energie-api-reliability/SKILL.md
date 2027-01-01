@@ -208,6 +208,17 @@ are unavailable rather than silently treated as inactive, and that
   details, before publishing verified IDs or invoking Repairs. Regressions must
   exercise a real settings change during details and prove absence counters,
   registry IDs and prior steering history remain intact.
+- Invalidate enrollment authorization before the settings refresh awaits any
+  request; verify its generation both before inventory and before committing
+  settings cache timestamps or Repairs. Test an uncommitted settings refresh,
+  not just a changed completed snapshot. Drain cancelled/failed sibling tasks
+  before restoring steering observations; preserve mutation invalidation and
+  request-order metadata rather than rolling back unrelated cache changes.
+- At optional SDK read/decoding boundaries, retain independent resources on
+  network and malformed-response exceptions; propagate cancellation, genuine
+  authentication and shared backoff. Preserve legacy account-only inventory
+  failure semantics and its prior Repairs snapshot. Log exception types, not
+  raw payloads.
 
 ### Smart HVAC equipment and connection requests
 

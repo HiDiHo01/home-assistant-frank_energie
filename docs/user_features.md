@@ -127,7 +127,10 @@ neither request.
 For example, the country and app flags can both be true while the site
 flag is false and the sensor is off. A null result makes the state
 **unknown**. A failed read makes it **unavailable**. Neither counts as an
-empty battery inventory or triggers an account-wide retry.
+empty battery inventory or triggers an account-wide retry. If a settings
+refresh has started since a battery poll began, the old site authorization
+is not sufficient to publish that inventory or update its cached settings.
+Failed or cancelled polls preserve the previously accepted steering history.
 
 SDK 2026.12.16 still uses account-level `Me.smartTrading` and battery
 inventory. Once the site query is available, the old optional `user_id`

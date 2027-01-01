@@ -1,10 +1,12 @@
 """Verify site-bound Smart Trading enrollment through real HA coordinators."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import datetime
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
+from freezegun import api as freezegun_api
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
@@ -15,6 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from python_frank_energie import FrankEnergie
 from python_frank_energie.exceptions import (
     AuthRequiredException,
+    NetworkError,
     RateLimitException,
     RequestException,
 )
@@ -441,3 +444,246 @@ async def test_settings_failure_preserves_only_account_inventory(
     finally:
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("error", [NetworkError("private"), ValueError("private")])
+async def test_optional_reads_preserve_independent_data(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, error: Exception
+) -> None:
+    """Optional SDK failures must not invalidate successfully fetched account data."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    entry = _entry(hass)
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    batteries = FrankEnergieBatteryCoordinator(hass, entry, api, settings)
+    await settings.async_refresh()
+    api.smart_batteries.side_effect = error
+    await batteries.async_refresh()
+    assert batteries.last_update_success
+    assert batteries.data[DATA_BATTERIES] is None
+    assert batteries.verified_inventory_ids is None
+    api.user_smart_trading.side_effect = error
+    await settings.async_refresh()
+    assert settings.last_update_success
+    assert settings.data[DATA_USER] is not None
+    assert not settings.data[DATA_USER_SMART_TRADING].fetched
+
+
+@pytest.fixture
+async def trading_barrier_clock() -> AsyncIterator[None]:
+    """Use one real monotonic clock for all concurrent test barriers."""
+    with patch.object(asyncio.get_running_loop(), "time", freezegun_api.real_monotonic):
+        yield
+
+
+async def _wait_for_trading_barrier(event: asyncio.Event) -> None:
+    """Bound a test barrier even under a frozen wall clock."""
+    await asyncio.wait_for(event.wait(), 5)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "trading_barrier_clock")
+@pytest.mark.parametrize("overlap", ["before_inventory", "during_details"])
+async def test_inflight_enrollment_cannot_authorize_inventory(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, overlap: str
+) -> None:
+    """Reject the old enrollment while a newer selected-site read is uncommitted."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    entry = _entry(hass)
+    await _setup(hass, entry, api)
+    settings = entry.runtime_data.settings_coordinator
+    batteries = entry.runtime_data.battery_coordinator
+    assert batteries.verified_inventory_ids == {"fixture-a", "fixture-b"}
+    previous = batteries.data
+    api.smart_batteries.reset_mock()
+    api.smart_batteries.return_value = SmartBatteries([SmartBattery(id="fixture-a")])
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    details_entered = asyncio.Event()
+    details_release = asyncio.Event()
+
+    async def trading(**kwargs: object) -> object:
+        """Hold an enrollment revocation until the old inventory finishes."""
+        entered.set()
+        await _wait_for_trading_barrier(release)
+        return _trading_status(False)
+
+    async def details(battery_id: str) -> None:
+        """Hold the battery detail response across the settings refresh."""
+        if overlap == "during_details":
+            details_entered.set()
+            await _wait_for_trading_barrier(details_release)
+
+    api.user_smart_trading.side_effect = trading
+    api.smart_battery_details.side_effect = details
+    poll = None
+    refresh = None
+    try:
+        if overlap == "during_details":
+            poll = asyncio.create_task(batteries.async_refresh())
+            await _wait_for_trading_barrier(details_entered)
+        refresh = asyncio.create_task(settings.async_refresh())
+        await _wait_for_trading_barrier(entered)
+        if poll is None:
+            await batteries.async_refresh()
+            api.smart_batteries.assert_not_awaited()
+            assert batteries.data[DATA_BATTERIES] is None
+        else:
+            details_release.set()
+            await poll
+            assert not batteries.last_update_success
+            assert batteries.data is previous
+        assert batteries.verified_inventory_ids is None
+        assert not entry.runtime_data.stale_device_absences
+    finally:
+        release.set()
+        details_release.set()
+        for task in (poll, refresh):
+            if task is not None:
+                await task
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.usefixtures("trading_barrier_clock")
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_failed_inventory_keeps_steering_history(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, cancel: bool
+) -> None:
+    """Discard uncommitted steering observations even on failure or cancellation."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    entry = _entry(hass)
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    batteries = FrankEnergieBatteryCoordinator(hass, entry, api, settings)
+    await settings.async_refresh()
+    api.smart_batteries.return_value.batteries[
+        1
+    ].summary = SmartBatterySummary.from_dict(
+        {"lastKnownStatus": "CHARGE_SMART_HOME", "lastUpdate": "2027-01-02T09:00:00Z"}
+    )
+    await batteries.async_refresh()
+    prior = batteries._battery_steering["fixture-b"].reported
+    api.smart_batteries.return_value = SmartBatteries([SmartBattery(id="fixture-a")])
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    sibling_entered = asyncio.Event()
+    sibling_release = asyncio.Event()
+    sibling_finished = asyncio.Event()
+
+    async def detail(battery_id: str) -> None:
+        """Suspend after the inventory has removed the previous steering record."""
+        entered.set()
+        await _wait_for_trading_barrier(release)
+        if not cancel:
+            raise UpdateFailed("synthetic failure")
+
+    async def sessions(*args: object, **kwargs: object) -> None:
+        """A sibling request must be drained before the failed poll returns."""
+        sibling_entered.set()
+        try:
+            await _wait_for_trading_barrier(sibling_release)
+        finally:
+            sibling_finished.set()
+
+    api.smart_battery_details.side_effect = detail
+    api.smart_battery_sessions.side_effect = sessions
+    poll = asyncio.create_task(batteries.async_refresh())
+    try:
+        await _wait_for_trading_barrier(entered)
+        await _wait_for_trading_barrier(sibling_entered)
+        if cancel:
+            poll.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll
+        else:
+            release.set()
+            await poll
+        assert sibling_finished.is_set()
+        assert batteries.verified_inventory_ids is None
+        assert batteries._battery_steering["fixture-b"].reported == prior
+    finally:
+        release.set()
+        sibling_release.set()
+        if not poll.done():
+            poll.cancel()
+        await asyncio.gather(poll, return_exceptions=True)
+
+
+async def test_superseded_inventory_never_records_settings(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A settings response fetched under revoked enrollment must not become fresh."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    api.smart_battery_settings = AsyncMock(return_value="old")
+    entry = _entry(hass)
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    batteries = FrankEnergieBatteryCoordinator(hass, entry, api, settings)
+    await settings.async_refresh()
+    await batteries.async_refresh()
+    batteries.invalidate_battery_settings("fixture-a")
+    prior = batteries._battery_settings.copy()
+    prior_times = batteries._battery_settings_fetched_at.copy()
+    prior_recorded = batteries._battery_settings_recorded.copy()
+
+    async def fetch(device_id: str) -> str:
+        """Revoke enrollment while adjustable settings are being fetched."""
+        api.user_smart_trading.return_value = _trading_status(False)
+        await settings.async_refresh()
+        return "superseded"
+
+    api.smart_battery_settings.side_effect = fetch
+    await batteries.async_refresh()
+    assert not batteries.last_update_success
+    assert batteries._battery_settings == prior
+    assert batteries._battery_settings_fetched_at == prior_times
+    assert batteries._battery_settings_recorded == prior_recorded
+    assert not batteries._battery_settings_retry_after
+    api.smart_battery_settings.reset_mock(side_effect=True, return_value=True)
+    api.smart_battery_settings.return_value = "fresh"
+    api.user_smart_trading.return_value = _trading_status(True)
+    await settings.async_refresh()
+    await batteries.async_refresh()
+    api.smart_battery_settings.assert_awaited_once_with("fixture-a")
+    assert batteries._battery_settings["fixture-a"] == "fresh"
+
+
+@pytest.mark.usefixtures("trading_barrier_clock")
+async def test_trading_barrier_has_real_timeout(freezer: FrozenDateTimeFactory) -> None:
+    """A missing event must terminate under frozen wall-clock time."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    event = asyncio.Event()
+    wait = event.wait()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(wait, 0.01)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (AuthRequiredException("expired"), ConfigEntryAuthFailed),
+        (
+            RateLimitException(FrankEnergie.RENEW_TOKEN_OPERATIONNAME, retry_after=120),
+            UpdateFailed,
+        ),
+        (asyncio.CancelledError(), asyncio.CancelledError),
+    ],
+)
+async def test_inventory_preserves_fatal_error_semantics(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    error: BaseException,
+    expected: type[BaseException],
+) -> None:
+    """Optional inventory failures must not hide auth, backoff or cancellation."""
+    freezer.move_to("2027-01-02T09:00:00Z")
+    api = _provider(True)
+    api.smart_batteries.side_effect = error
+    entry = _entry(hass)
+    settings = FrankEnergieSettingsCoordinator(hass, entry, api)
+    batteries = FrankEnergieBatteryCoordinator(hass, entry, api, settings)
+    await settings.async_refresh()
+    with pytest.raises(expected):
+        await batteries._async_update_data()
+    assert batteries.verified_inventory_ids is None
