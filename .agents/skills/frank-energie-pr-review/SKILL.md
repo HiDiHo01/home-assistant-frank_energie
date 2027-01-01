@@ -231,6 +231,9 @@ superseded version or lookup failure must not be reported as current; retain
 version-specific evidence. Validate canonical calendar components before a
 package-not-published skip. Keep isolated candidate evidence even on resolver
 failure, and do not infer a dependency conflict from a generic process exit.
+Poetry 2.5.1 can indent numbered derivations and split conclusions over lines;
+recognize the conflict paragraph without treating transport diagnostics or
+ordinary dependency names as network failures.
 Deduplicate only unedited receipts from the expected GitHub Actions identity,
 recheck issue openness before and after the write, and never implicitly reopen
 maintainer-closed issues. Exercise the entire event allowlist and complete curl
