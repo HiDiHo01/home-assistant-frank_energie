@@ -262,10 +262,12 @@ or request a whole billing period in one call. The SDK forwards both dates
 directly. Any maximum range depends on the provider.
 
 If the end date is in the future, the provider can cap the returned period at
-the current Amsterdam date. A period that has not started returns no battery
-results. A request crossing Amsterdam midnight may use the cap from either
-the request day or the response day; daily rows must stay within the reported
-effective range.
+the current Amsterdam date. A period that has not started, or a response with
+an explicit end after the response-day Amsterdam date, returns no battery
+results. An exact requested future end does not prove aggregate coverage, even
+if all daily rows are historical. A request crossing Amsterdam midnight may use
+the cap from either the request day or the response day; daily rows must stay
+within the reported effective range.
 
 The response retains the requested dates and inclusive `period_days` count.
 Each battery has the five **reported** amounts, daily sessions, an ISO calendar

@@ -116,7 +116,8 @@ class BatteryPeriod:
             return False
 
         reported_end = battery_day(data.period_end_date)
-        if reported_end is not None and reported_end != self.end_date:
+        if reported_end is not None:
+            # Validate explicit ends, including an exact requested future end.
             # A request crossing midnight may be capped on either calendar day.
             first_cap = max(
                 self.start_date, min(self.end_date, requested_on or received)
