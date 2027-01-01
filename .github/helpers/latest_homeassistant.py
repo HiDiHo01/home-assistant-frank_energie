@@ -1,4 +1,4 @@
-"""Resolve and recheck the official latest stable Home Assistant release."""
+"""Resolve and recheck official stable and beta Home Assistant releases."""
 
 import argparse
 import json
@@ -6,7 +6,7 @@ import re
 import sys
 
 
-_RELEASE = r"[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)"
+_RELEASE = r"\d{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9]\d*)"
 
 
 def beta_channel_version(payload: object) -> str:
@@ -14,7 +14,7 @@ def beta_channel_version(payload: object) -> str:
     channel = payload.get("homeassistant") if isinstance(payload, dict) else None
     version = channel.get("default") if isinstance(channel, dict) else None
     if not isinstance(version, str) or not re.fullmatch(
-        _RELEASE + r"(?:b(?:0|[1-9][0-9]*))?", version
+        _RELEASE + r"(?:b(?:0|[1-9]\d*))?", version, flags=re.ASCII
     ):
         raise ValueError("Invalid Home Assistant beta channel version.")
     return version
@@ -29,7 +29,7 @@ def stable_release_version(payload: object) -> str:
     ):
         raise ValueError("Expected a published stable Home Assistant release.")
     tag = payload.get("tag_name")
-    if not isinstance(tag, str) or not re.fullmatch(_RELEASE, tag):
+    if not isinstance(tag, str) or not re.fullmatch(_RELEASE, tag, flags=re.ASCII):
         raise ValueError("Invalid stable Home Assistant release tag.")
     return tag
 
@@ -52,7 +52,7 @@ def main() -> None:
     """Read official release metadata or package constraints from stdin."""
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--expected", help="Stable release already tested")
+    mode.add_argument("--expected", help="Release already tested")
     mode.add_argument("--anyio-pin", action="store_true", help="Extract Core AnyIO pin")
     parser.add_argument(
         "--beta", action="store_true", help="Read beta channel metadata"

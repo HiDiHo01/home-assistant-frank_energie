@@ -293,12 +293,16 @@ def _metadata_curl_arguments(script: str) -> list[str]:
     flattened = script.replace("\\\n", " ")
     match = re.search(r"\bcurl\s+([^\n]+)", flattened)
     assert match is not None
-    lexer = shlex.shlex(match.group(), posix=True, punctuation_chars="|&;()")
+    lexer = shlex.shlex(match.group(), posix=True, punctuation_chars="|&;()<>")
     lexer.whitespace_split = True
     args = []
     for token in lexer:
         if token in {"|", "||", "&&", ";", ")", ")||", ")|"}:
             break
+        if token in {">", ">>", "<"}:
+            # Shell redirection is not a curl argument; options may follow it.
+            assert lexer.get_token() is not None
+            continue
         args.append(token)
     return args
 
@@ -329,11 +333,14 @@ def _assert_metadata_transport(args: list[str]) -> None:
 
 
 @pytest.mark.parametrize("option", ["-k", "-L", "-fsSk", "--insecure", "--location"])
-def test_metadata_curl_rejects_trailing_unsafe_options(option: str) -> None:
+@pytest.mark.parametrize("redirection", ["", ' > "$metadata"'])
+def test_metadata_curl_rejects_trailing_unsafe_options(
+    option: str, redirection: str
+) -> None:
     """A mutation after the URL must not disappear during command extraction."""
     script = (
         'url=$(curl --disable --proto "=https" --proto-redir "=https" '
-        f"-fsS https://example.invalid {option} | cat)"
+        f"-fsS https://example.invalid{redirection} {option} | cat)"
     )
     args = _metadata_curl_arguments(script)
     assert option in args
