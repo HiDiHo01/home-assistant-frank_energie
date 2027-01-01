@@ -66,7 +66,7 @@ from python_frank_energie.models import (
 
 from . import helpers
 from .battery_daily import BatteryDailyCoordinator
-from .battery_results import BatteryPeriod, current_battery_ids
+from .battery_results import BatteryPeriod, amsterdam_today, current_battery_ids
 from .insight_period import default_insight_period, validate_insight_period
 from .const import (
     CONF_INTERVAL_BATTERIES,
@@ -5420,8 +5420,11 @@ class FrankEnergieBatterySessionCoordinator(
                 "Smart Battery results are unavailable during maintenance."
             )
         period = BatteryPeriod.for_entry(self._entry)
+        requested_on = amsterdam_today()
         data = await self._async_fetch_period(period)
-        if data is not None and not period.matches(data, self.device_id):
+        if data is not None and not period.matches(
+            data, self.device_id, requested_on=requested_on
+        ):
             raise UpdateFailed(
                 "Smart Battery results do not match the requested device or dates."
             )

@@ -44,6 +44,11 @@ class BatteryPeriodPreset(StrEnum):
         return cls.MONTH_TO_DATE
 
 
+def amsterdam_today() -> date:
+    """Return the current calendar date for the provider."""
+    return datetime.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+
+
 @dataclass(frozen=True, slots=True)
 class BatteryPeriod:
     """An inclusive range of Amsterdam calendar dates for one battery report."""
@@ -87,7 +92,7 @@ class BatteryPeriod:
         preset = entry.options.get(CONF_BATTERY_PERIOD)
         if (saved := cls.saved_pair(preset)) is not None:
             return saved
-        today = datetime.now(ZoneInfo(TIMEZONE_AMSTERDAM)).date()
+        today = amsterdam_today()
         if preset == BatteryPeriodPreset.YESTERDAY:
             yesterday = today - timedelta(days=1)
             return cls(yesterday, yesterday)
@@ -96,15 +101,37 @@ class BatteryPeriod:
             return cls(last_day.replace(day=1), last_day)
         return cls(today.replace(day=1), today)
 
-    def matches(self, data: SmartBatterySessions, battery_id: str) -> bool:
-        """Check the device, reported bounds and daily rows before publishing."""
+    def matches(
+        self,
+        data: SmartBatterySessions,
+        battery_id: str,
+        *,
+        requested_on: date | None = None,
+        received_on: date | None = None,
+    ) -> bool:
+        """Check reported bounds against the Amsterdam dates of this request."""
+        received = received_on or amsterdam_today()
+        last_day = min(self.end_date, received)
+        if last_day < self.start_date:
+            return False
+
+        reported_end = battery_day(data.period_end_date)
+        if reported_end is not None:
+            # Validate explicit ends, including an exact requested future end.
+            # A request crossing midnight may be capped on either calendar day.
+            first_cap = max(
+                self.start_date, min(self.end_date, requested_on or received)
+            )
+            if not first_cap <= reported_end <= last_day:
+                return False
+            last_day = reported_end
+
         return (
             data.device_id == battery_id
             and battery_day(data.period_start_date) in (None, self.start_date)
-            and battery_day(data.period_end_date) in (None, self.end_date)
             and all(
                 (day := battery_day(row.date)) is not None
-                and self.start_date <= day <= self.end_date
+                and self.start_date <= day <= last_day
                 for row in data.sessions
             )
         )
@@ -245,14 +272,30 @@ def session_status(session: SmartBatterySession) -> str:
 
 
 def battery_range_result(
-    data: SmartBatterySessions | None, battery_id: str, period: BatteryPeriod
+    data: SmartBatterySessions | None,
+    battery_id: str,
+    period: BatteryPeriod,
+    *,
+    requested_on: date | None = None,
 ) -> dict[str, object] | None:
-    """Serialize only sessions and amounts belonging to this battery and range."""
-    if data is None or not period.matches(data, battery_id):
+    """Serialize verified amounts and their reported coverage, not just requested dates."""
+    received = amsterdam_today()
+    if data is None or not period.matches(
+        data, battery_id, requested_on=requested_on, received_on=received
+    ):
         return None
 
+    reported_end = battery_day(data.period_end_date)
+    future = period.end_date > received
+    partial: bool | None = True if future else None
+    if reported_end is not None:
+        partial = future or reported_end < period.end_date
     return {
         **period_breakdown(data),
+        "reported_end_date": reported_end.isoformat()
+        if reported_end is not None
+        else None,
+        "partial": partial,
         "sessions": [
             {
                 "date": day.isoformat(),

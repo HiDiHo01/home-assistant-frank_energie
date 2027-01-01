@@ -246,6 +246,8 @@ async def test_single_day_through_sdk_parser(
         "period_days": 1,
         "batteries": {
             _BATTERY: {
+                "reported_end_date": _DAY,
+                "partial": False,
                 "trading_result": 0.1613,
                 "frank_slim": 0.0202,
                 "result": 0.1814,
@@ -310,6 +312,8 @@ async def test_multi_battery_range_is_entry_scoped(hass: HomeAssistant) -> None:
     batteries = response["batteries"]
     assert set(batteries) == {_BATTERY, "battery-b", "battery-c"}
     assert batteries[_BATTERY] == {
+        "reported_end_date": _NEW_YEAR,
+        "partial": False,
         "trading_result": None,
         "frank_slim": None,
         "result": 0.0,
@@ -459,6 +463,242 @@ async def test_default_period_rolls_over_at_amsterdam_midnight(
     assert BatteryPeriod.for_entry(fixed) == BatteryPeriod(
         date.fromisoformat(_DAY), date.fromisoformat(_DAY)
     )
+
+
+@pytest.mark.parametrize(
+    ("start", "reported_end", "row_day", "visible"),
+    [
+        (_NEW_YEAR, "2027-01-02", "2027-01-02", True),  # capped at today
+        (_NEW_YEAR, "2027-01-31", None, False),  # explicit future coverage
+        (_NEW_YEAR, "2027-01-31", "2027-01-02", False),  # past rows cannot prove totals
+        (_NEW_YEAR, "2027-01-01", None, False),
+        (_NEW_YEAR, "2027-01-02", "2027-01-03", False),  # row after the cap
+        ("2027-01-03", "2027-01-02", None, False),  # capped before the start
+        ("2027-01-03", "2027-01-31", None, False),  # future-only exact end
+        ("2027-01-03", None, None, False),  # future-only missing bound
+        (_NEW_YEAR, None, None, True),  # started, provider bound unknown
+    ],
+)
+async def test_future_end_date_accepts_provider_cap(
+    hass: HomeAssistant,
+    start: str,
+    reported_end: str | None,
+    row_day: str | None,
+    visible: bool,
+) -> None:
+    """A period that has not finished yet still publishes the results so far."""
+    entry = await _load_entry(hass)
+    rows = (
+        [SimpleNamespace(date=date.fromisoformat(row_day), result=1.0, status=None)]
+        if row_day
+        else []
+    )
+    report = _report(
+        start=start, end=reported_end or "2027-01-31", period_result=1.0, sessions=rows
+    )
+    if reported_end is None:
+        report.period_end_date = None
+    with patch.object(
+        entry.runtime_data.battery_coordinator.api,
+        "smart_battery_sessions",
+        return_value=report,
+    ):
+        response = await _request(hass, entry, start, "2027-01-31")
+    battery = response["batteries"][_BATTERY]
+    if not visible:
+        assert battery is None
+        return
+    assert battery["result"] == 1.0
+    assert battery["reported_end_date"] == reported_end
+    assert battery["partial"] is True
+    assert response["end_date"] == "2027-01-31"
+
+
+async def test_past_period_missing_reported_end_is_unknown(hass: HomeAssistant) -> None:
+    """Do not invent complete coverage when the provider omits its end date."""
+    entry = await _load_entry(hass)
+    report = _report(period_result=0.0)
+    report.period_end_date = None
+    with patch.object(
+        entry.runtime_data.battery_coordinator.api,
+        "smart_battery_sessions",
+        return_value=report,
+    ):
+        battery = (await _request(hass, entry))["batteries"][_BATTERY]
+    assert battery["result"] == 0.0
+    assert battery["reported_end_date"] is None
+    assert battery["partial"] is None
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "start", "end", "cap", "row", "visible"),
+    [
+        (
+            "2027-01-01T22:59:59Z",
+            "2027-01-01T23:00:00Z",
+            _NEW_YEAR,
+            "2027-01-31",
+            _NEW_YEAR,
+            _NEW_YEAR,
+            True,
+        ),
+        (
+            "2027-01-01T22:59:59Z",
+            "2027-01-01T23:00:00Z",
+            _NEW_YEAR,
+            "2027-01-31",
+            "2027-01-02",
+            "2027-01-02",
+            True,
+        ),
+        (
+            "2027-01-01T22:59:59Z",
+            "2027-01-01T23:00:00Z",
+            _NEW_YEAR,
+            "2027-01-31",
+            _NEW_YEAR,
+            "2027-01-02",
+            False,
+        ),
+        (
+            "2027-01-02T22:59:59Z",
+            "2027-01-02T23:00:00Z",
+            _NEW_YEAR,
+            "2027-01-31",
+            _NEW_YEAR,
+            _NEW_YEAR,
+            False,
+        ),
+        (
+            "2026-03-31T21:59:59Z",
+            "2026-03-31T22:00:00Z",
+            "2026-03-01",
+            "2026-04-30",
+            "2026-03-31",
+            "2026-03-31",
+            True,
+        ),
+    ],
+)
+async def test_battery_range_crosses_amsterdam_midnight(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    before: str,
+    after: str,
+    start: str,
+    end: str,
+    cap: str,
+    row: str,
+    visible: bool,
+) -> None:
+    """Validate actual service responses against the request-to-response date window."""
+    freezer.move_to(before)
+    entry = await _load_entry(hass)
+
+    async def report(*_args: object) -> SimpleNamespace:
+        """Simulate a provider returning across midnight without a live call."""
+        freezer.move_to(after)
+        return _report(
+            start=start,
+            end=cap,
+            period_result=1.0,
+            sessions=[SmartBatterySession.from_dict({"date": row, "result": 1.0})],
+        )
+
+    with patch.object(
+        entry.runtime_data.battery_coordinator.api,
+        "smart_battery_sessions",
+        side_effect=report,
+    ):
+        response = await _request(hass, entry, start, end)
+    battery = response["batteries"][_BATTERY]
+    if not visible:
+        assert battery is None
+        return
+    assert battery["result"] == 1.0
+    assert battery["reported_end_date"] == cap
+    assert battery["partial"] is True
+    assert response["end_date"] == end
+
+
+async def test_each_battery_has_its_own_midnight_request_window(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A later battery cannot reuse the previous request's valid cap."""
+    freezer.move_to("2027-01-01T22:59:59Z")
+    entry = await _load_entry(hass, (_BATTERY, "battery-b"))
+
+    async def report(battery_id: str, *_args: object) -> SimpleNamespace:
+        """Both responses carry yesterday's cap, only valid for the first call."""
+        freezer.move_to("2027-01-01T23:00:00Z")
+        return _report(battery_id, _NEW_YEAR, _NEW_YEAR, period_result=1.0)
+
+    with patch.object(
+        entry.runtime_data.battery_coordinator.api,
+        "smart_battery_sessions",
+        side_effect=report,
+    ) as fetch:
+        response = await _request(hass, entry, _NEW_YEAR, "2027-01-31")
+    assert fetch.await_count == 2
+    first = response["batteries"][_BATTERY]
+    assert first["result"] == 1.0
+    assert first["reported_end_date"] == _NEW_YEAR
+    assert first["partial"] is True
+    assert response["batteries"]["battery-b"] is None
+
+
+async def test_selected_period_coordinator_accepts_midnight_cap(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The selected-period polling path also retains a valid previous-day cap."""
+    freezer.move_to("2027-01-01T22:59:59Z")
+    entry = await _load_entry(hass)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_BATTERY_PERIOD: {"start_date": _NEW_YEAR, "end_date": "2027-01-31"}
+        },
+    )
+    api = entry.runtime_data.battery_coordinator.api
+    coordinator = FrankEnergieBatterySessionCoordinator(hass, entry, api, _BATTERY)
+
+    async def report(*_args: object) -> SimpleNamespace:
+        """Return the cap that was valid when the request began."""
+        freezer.move_to("2027-01-01T23:00:00Z")
+        return _report(start=_NEW_YEAR, end=_NEW_YEAR, period_result=2.0)
+
+    with patch.object(api, "smart_battery_sessions", side_effect=report) as fetch:
+        await coordinator.async_refresh()
+    fetch.assert_awaited_once()
+    assert coordinator.last_update_success
+    assert coordinator.period_data is not None
+    assert coordinator.period_data.period_result == 2.0
+
+
+async def test_selected_period_coordinator_rejects_explicit_future_end(
+    hass: HomeAssistant,
+) -> None:
+    """An exact requested future end cannot authenticate aggregate coverage."""
+    entry = await _load_entry(hass)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_BATTERY_PERIOD: {"start_date": _NEW_YEAR, "end_date": "2027-01-31"}
+        },
+    )
+    api = entry.runtime_data.battery_coordinator.api
+    coordinator = FrankEnergieBatterySessionCoordinator(hass, entry, api, _BATTERY)
+    report = _report(
+        start=_NEW_YEAR,
+        end="2027-01-31",
+        period_result=2.0,
+        sessions=[SmartBatterySession.from_dict({"date": "2027-01-02", "result": 1.0})],
+    )
+    with patch.object(api, "smart_battery_sessions", return_value=report) as fetch:
+        await coordinator.async_refresh()
+    fetch.assert_awaited_once()
+    assert not coordinator.last_update_success
+    assert coordinator.period_data is None
 
 
 async def test_action_reads_own_selection_and_accepts_explicit_pair(

@@ -261,10 +261,23 @@ Both are inclusive Amsterdam calendar dates. Use the same date for yesterday,
 or request a whole billing period in one call. The SDK forwards both dates
 directly. Any maximum range depends on the provider.
 
-The response contains the requested dates, their inclusive `period_days` count
-and a `batteries` object keyed by battery ID. Each battery has the five amounts
-for the **whole range** and the provider's daily sessions. To get all five
-amounts for one day, request that day.
+If the end date is in the future, the provider can cap the returned period at
+the current Amsterdam date. A period that has not started, or a response with
+an explicit end after the response-day Amsterdam date, returns no battery
+results. An exact requested future end does not prove aggregate coverage, even
+if all daily rows are historical. A request crossing Amsterdam midnight may use
+the cap from either the request day or the response day; daily rows must stay
+within the reported effective range.
+
+The response retains the requested dates and inclusive `period_days` count.
+Each battery has the five **reported** amounts, daily sessions, an ISO calendar
+`reported_end_date` (or `null` if missing), and `partial`. The latter is `true`
+for future-ending or explicitly shortened results, `false` for an exact end
+that is not in the future, and `null` when the end is missing and completeness
+cannot be established. This indicator describes the end-date boundary, not
+whether every interval is finalized. To get all five amounts for one day,
+request that day. Do not treat partial or unknown coverage as a settled
+full-period total.
 
 ```json
 {
@@ -273,6 +286,8 @@ amounts for one day, request that day.
   "period_days": 1,
   "batteries": {
     "example-battery": {
+      "reported_end_date": "2026-11-14",
+      "partial": false,
       "trading_result": 0.1613,
       "frank_slim": 0.0202,
       "result": 0.1814,
