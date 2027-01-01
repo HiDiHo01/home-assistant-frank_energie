@@ -14,7 +14,7 @@ _HELPER = ROOT / ".github" / "helpers" / "report_ha_failure.js"
 
 
 def _run_step(
-    name: str, tmp_path: Path, curl: str, env: dict[str, str]
+    name: str, tmp_path: Path, curl: str, env: dict[str, str], *, job: str = "beta"
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Execute a real step script with a stub curl and capture its outputs."""
     stub = tmp_path / "curl"
@@ -23,7 +23,7 @@ def _run_step(
     output = tmp_path / "output"
     output.touch()
     result = subprocess.run(
-        ["bash", "-c", _named_step(_BETA, "beta", name)["run"]],
+        ["bash", "-c", _named_step(_BETA, job, name)["run"]],
         env=env
         | {
             "PATH": os.pathsep.join([str(tmp_path), os.environ["PATH"]]),
@@ -43,6 +43,12 @@ def _run_step(
         ("2026.12.4", True),
         ("2027.1.0b0", True),
         ("null", False),
+        ("2027.13.0b0", False),
+        ("2027.99.0b0", False),
+        ("2027.01.0b0", False),
+        ("2027.1.00b0", False),
+        ("2027.1.0b00", False),
+        ("2027.1.0b12", True),
         ("2027.1.0.dev0", False),
         ("2027.1.0\nfound=true", False),
     ],
@@ -110,17 +116,21 @@ def test_release_failures_are_reported_from_a_separate_job(
     jobs = _read_workflow(workflow)["jobs"]
     assert jobs[tested]["permissions"] == {"contents": "read"}
     stage = jobs[tested]["outputs"]["stage"]
-    assert "steps.resolve.outputs.solving == 'true'" in stage
+    assert "steps.resolve.outputs.conflict == 'true'" in stage
     for step_id in ("resolve", "install", "verify", "pytest"):
         assert [s.get("id") for s in jobs[tested]["steps"]].count(step_id) == 1
         assert f"steps.{step_id}.outcome == 'failure'" in stage
     job = jobs[report]
     assert job["needs"] == tested
     assert job["permissions"] == {"contents": "read", "issues": "write"}
-    assert f"needs.{tested}.outputs.stage != ''" in job["if"]
-    assert "github.ref == 'refs/heads/main'" in job["if"]
-    assert "github.event_name == 'schedule'" in job["if"]
-    assert "github.event_name == 'workflow_dispatch'" in job["if"]
+    current = " && needs.beta.outputs.current == 'true'" if channel == "beta" else ""
+    assert " ".join(job["if"].split()) == (
+        "${{ !cancelled()"
+        f" && needs.{tested}.outputs.stage != ''"
+        f"{current}"
+        " && github.ref == 'refs/heads/main'"
+        " && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
+    )
     assert job["concurrency"]["group"] == f"ha-{channel}-failure-issue"
     assert job["concurrency"]["queue"] == "max"
     assert job["concurrency"]["cancel-in-progress"] is False
@@ -128,14 +138,72 @@ def test_release_failures_are_reported_from_a_separate_job(
     assert "report_ha_failure.js" in job["steps"][-1]["with"]["script"]
 
 
-def test_pull_requests_do_not_file_stable_issues() -> None:
-    """Only the nightly and manual runs report a broken stable release."""
-    condition = _read_workflow("ci.yaml")["jobs"][
-        "report-latest-home-assistant-failure"
-    ]["if"]
-    assert "github.event_name == 'schedule'" in condition
-    assert "github.event_name == 'workflow_dispatch'" in condition
-    assert "pull_request" not in condition
+@pytest.mark.parametrize(
+    ("job", "step"),
+    [
+        ("beta", "Verify beta channel is still current"),
+        ("report-beta-failure", "Recheck beta before reporting"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ('{"homeassistant":{"default":"2027.1.0b0"}}', 0),
+        ('{"homeassistant":{"default":"2027.1.0b1"}}', 2),
+        ('{"homeassistant":{"default":"2027.13.0b0"}}', 2),
+        ("", 2),
+    ],
+)
+def test_beta_rechecks_current_version(
+    tmp_path: Path, job: str, step: str, response: str, expected: int
+) -> None:
+    """Reject superseded and unverifiable releases in both checks."""
+    result, _ = _run_step(
+        step,
+        tmp_path,
+        f"printf '%s' '{response}'",
+        {"HA_VERSION": "2027.1.0b0"},
+        job=job,
+    )
+    assert result.returncode == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "code", "conflict", "status"),
+    [
+        ("", 0, False, "resolved"),
+        ("Because A depends on B, version solving failed.", 1, True, "conflict"),
+        ("Connection timed out", 1, False, "unclassified failure"),
+        ("HTTP 503", 1, False, "unclassified failure"),
+        ("HTTP 503\nversion solving failed.", 1, False, "unclassified failure"),
+        ("Unknown exception", 7, False, "unclassified failure"),
+    ],
+)
+def test_resolver_classification(
+    tmp_path: Path, message: str, code: int, conflict: bool, status: str
+) -> None:
+    """Only confirmed solver conflicts are reportable; preserve exit status."""
+    stub = tmp_path / "poetry"
+    stub.write_text(f"#!/bin/bash\nprintf '%s' '{message}'\nexit {code}\n")
+    stub.chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    result = subprocess.run(
+        ["bash", str(ROOT / ".github/helpers/resolve_ha_lock.sh"), "synthetic"],
+        cwd=tmp_path,
+        env=os.environ
+        | {
+            "PATH": os.pathsep.join([str(tmp_path), os.environ["PATH"]]),
+            "GITHUB_OUTPUT": str(output),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == code
+    assert output.read_text() == ("conflict=true\n" if conflict else "")
+    assert (tmp_path / "resolver-status.txt").read_text().strip() == status
 
 
 def test_scheduled_release_runs_are_not_superseded_by_pushes() -> None:
@@ -164,7 +232,11 @@ def test_beta_validation_artifact_records_exact_environment() -> None:
     assert "git rev-parse HEAD" in resolve
     assert "poetry check --lock" in resolve
     artifact = _named_step(_BETA, "beta", "Upload beta validation evidence")
+    assert "steps.resolve.outputs.evidence" in artifact["if"]
+    assert "steps.resolve.outcome" not in artifact["if"]
+    assert 'echo "evidence=true"' in resolve
     for filename in (
+        "resolver-status.txt",
         "candidate-sha.txt",
         "home-assistant-version.txt",
         "anyio-pin.txt",
@@ -179,6 +251,36 @@ def test_beta_validation_artifact_records_exact_environment() -> None:
     ("case", "created", "commented", "labels"),
     [
         ({"issues": []}, 1, 0, 0),
+        (
+            {
+                "issues": [
+                    {
+                        "number": 7,
+                        "body": "<!-- ha-failure:2027.1.0b0:the tests -->",
+                        "trusted": True,
+                        "edited": True,
+                    }
+                ]
+            },
+            0,
+            1,
+            0,
+        ),
+        (
+            {
+                "issues": [
+                    {
+                        "number": 7,
+                        "body": "<!-- ha-failure:2027.1.0b0:the tests -->",
+                        "trusted": True,
+                    }
+                ],
+                "closeOnGet": 3,
+            },
+            1,
+            0,
+            0,
+        ),
         ({"issues": [], "missing": True}, 1, 0, 1),
         ({"issues": [], "missing": True, "race": True}, 1, 0, 1),
         ({"issues": [{"number": 7, "pull_request": {}}]}, 1, 0, 0),
@@ -190,13 +292,59 @@ def test_beta_validation_artifact_records_exact_environment() -> None:
                 ]
             },
             0,
-            0,
+            1,
             0,
         ),
         (
             {
                 "issues": [{"number": 7}],
                 "comments": [{"body": "<!-- ha-failure:2027.1.0b0:the tests -->"}],
+            },
+            0,
+            1,
+            0,
+        ),
+        (
+            {
+                "issues": [{"number": 7}],
+                "comments": [
+                    {
+                        "body": "<!-- ha-failure:2027.1.0b0:the tests -->",
+                        "trusted": True,
+                        "edited": True,
+                    }
+                ],
+            },
+            0,
+            1,
+            0,
+        ),
+        ({"issues": [{"number": 7}], "closeOnGet": 1}, 1, 0, 0),
+        ({"issues": [{"number": 7}], "closeOnGet": 2}, 1, 0, 0),
+        ({"issues": [{"number": 7}], "closeOnGet": 3}, 1, 1, 0),
+        (
+            {
+                "issues": [
+                    {
+                        "number": 7,
+                        "body": "<!-- ha-failure:2027.1.0b0:the tests -->",
+                        "trusted": True,
+                    }
+                ]
+            },
+            0,
+            0,
+            0,
+        ),
+        (
+            {
+                "issues": [{"number": 7}],
+                "comments": [
+                    {
+                        "body": "<!-- ha-failure:2027.1.0b0:the tests -->",
+                        "trusted": True,
+                    }
+                ],
             },
             0,
             0,
@@ -224,6 +372,15 @@ const report = require({json.dumps(str(_HELPER))});
 const fixture = {json.dumps(case)};
 const output = {{ created: [], commented: [], labels: [], listed: [] }};
 let missing = fixture.missing;
+let reads = 0;
+const items = fixture.issues.map(i => ({{ ...i, state: "open" }}));
+function receipt(item) {{
+  return {{ ...item,
+    user: item.trusted ? {{ id: 41898282, login: "github-actions[bot]" }} : {{ id: 5, login: "other[bot]" }},
+    created_at: "2027-01-01T00:00:00Z",
+    updated_at: item.edited ? "2027-01-01T01:00:00Z" : "2027-01-01T00:00:00Z",
+  }};
+}}
 const api = {{
   getLabel: async () => {{
     if (missing) throw {{ status: 404 }};
@@ -233,9 +390,19 @@ const api = {{
     missing = false;
     if (fixture.race) throw {{ status: 422 }};
   }},
-  listForRepo: async () => fixture.issues,
-  listComments: async () => fixture.comments || [],
-  create: async (issue) => output.created.push(issue),
+  listForRepo: async () => items.filter(i => i.state === "open"),
+  get: async (params) => {{
+    const issue = items.find(i => i.number === params.issue_number);
+    if (++reads === fixture.closeOnGet) issue.state = "closed";
+    return {{ data: receipt(issue) }};
+  }},
+  listComments: async () => (fixture.comments || []).map(receipt),
+  create: async (issue) => {{
+    output.created.push(issue);
+    const created = {{ ...issue, number: 8, state: "open", trusted: true }};
+    items.push(created);
+    return {{ data: created }};
+  }},
   createComment: async (comment) => output.commented.push(comment),
 }};
 const github = {{
@@ -262,6 +429,14 @@ report({{ github, context }}).then(
     assert len(output["created"]) == created
     assert len(output["commented"]) == commented
     assert len(output["labels"]) == labels
+    for label in output["labels"]:
+        assert label == {
+            "owner": "o",
+            "repo": "r",
+            "name": "ha-beta-failure",
+            "color": "D93F0B",
+            "description": "Home Assistant release compatibility failure",
+        }
     assert output["listed"][0]["labels"] == "ha-beta-failure"
     for issue in output["created"]:
         assert issue["labels"] == ["ha-beta-failure"]

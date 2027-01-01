@@ -26,12 +26,13 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.ha.outputs.version }}
+      current: ${{ steps.current.outcome == 'success' }}
       # Set only when the release itself looks broken, not on a lookup outage.
       stage: >-
         ${{ steps.pytest.outcome == 'failure' && 'the tests'
         || steps.install.outcome == 'failure' && 'dependency installation'
         || steps.verify.outcome == 'failure' && 'the environment check'
-        || steps.resolve.outputs.solving == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
+        || steps.resolve.outputs.conflict == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -77,11 +78,8 @@ jobs:
         run: |
           set -euo pipefail
           version=$(curl --disable --proto '=https' --proto-redir '=https' -fsS \
-            https://version.home-assistant.io/beta.json | jq -r '.homeassistant.default')
-          if ! [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]+(b[0-9]+)?$ ]]; then
-            echo "::error::Unexpected beta version"
-            exit 1
-          fi
+            https://version.home-assistant.io/beta.json | \
+            python .github/helpers/latest_homeassistant.py --beta)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
           printf 'Home Assistant beta channel: %s\n' "$version"
 
@@ -141,6 +139,7 @@ jobs:
           cp pyproject.toml poetry.lock "$project/"
           printf '%s\n' "$CANDIDATE_SHA" > "$project/candidate-sha.txt"
           printf '%s\n' "$HA_VERSION" > "$project/home-assistant-version.txt"
+          echo "evidence=true" >> "$GITHUB_OUTPUT"
           # Honor Core's published AnyIO constraint, as the latest-release job does.
           gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
             "repos/home-assistant/core/contents/homeassistant/package_constraints.txt?ref=$HA_VERSION" \
@@ -149,11 +148,11 @@ jobs:
           anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
             < "$project/core-package-constraints.txt")
           printf '%s\n' "$anyio_pin" > "$project/anyio-pin.txt"
+          resolver="$(pwd)/.github/helpers/resolve_ha_lock.sh"
           (
             cd "$project"
             poetry env use python
-            echo "solving=true" >> "$GITHUB_OUTPUT"
-            poetry add --group dev --lock \
+            bash "$resolver" \
               "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
             poetry check --lock
           )
@@ -210,8 +209,20 @@ jobs:
             --junitxml="$RUNNER_TEMP/beta-ha/pytest-results.xml"
           git diff --exit-code HEAD -- pyproject.toml poetry.lock
 
+      - name: Verify beta channel is still current
+        id: current
+        if: ${{ !cancelled() && steps.ha.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json | \
+            python .github/helpers/latest_homeassistant.py --beta --expected "$HA_VERSION"
+
       - name: Upload beta validation evidence
-        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.resolve.outputs.evidence == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: beta-home-assistant-${{ steps.ha.outputs.version }}
@@ -222,6 +233,7 @@ jobs:
             ${{ runner.temp }}/beta-ha/home-assistant-version.txt
             ${{ runner.temp }}/beta-ha/core-package-constraints.txt
             ${{ runner.temp }}/beta-ha/anyio-pin.txt
+            ${{ runner.temp }}/beta-ha/resolver-status.txt
             ${{ runner.temp }}/beta-ha/environment.txt
             ${{ runner.temp }}/beta-ha/pytest-results.xml
           if-no-files-found: error
@@ -232,6 +244,7 @@ jobs:
     needs: beta
     if: >-
       ${{ !cancelled() && needs.beta.outputs.stage != ''
+      && needs.beta.outputs.current == 'true'
       && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
@@ -252,10 +265,20 @@ jobs:
           allowed-endpoints: >
             api.github.com:443
             github.com:443
+            version.home-assistant.io:443
       - name: Checkout the reporting script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
         with:
           persist-credentials: false
+      - name: Recheck beta before reporting
+        timeout-minutes: 2
+        env:
+          HA_VERSION: ${{ needs.beta.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json | \
+            python3 .github/helpers/latest_homeassistant.py --beta --expected "$HA_VERSION"
       - name: File a tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
         env:

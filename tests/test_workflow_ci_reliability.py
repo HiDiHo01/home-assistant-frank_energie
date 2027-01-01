@@ -337,7 +337,11 @@ def test_latest_homeassistant_validation_is_blocking_and_isolated() -> None:
     assert 'project="$RUNNER_TEMP/latest-ha"' in command
     assert 'cp pyproject.toml poetry.lock "$project/"' in command
     assert 'cd "$project"' in command
-    assert "poetry add --group dev --lock" in command
+    assert "resolve_ha_lock.sh" in command
+    assert (
+        "poetry add --group dev --lock"
+        in (ROOT / ".github/helpers/resolve_ha_lock.sh").read_text()
+    )
     assert '"homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION"' in command
     assert "poetry check --lock" in command
     assert "homeassistant/package_constraints.txt?ref=$HA_VERSION" in command
@@ -387,9 +391,12 @@ def _run_latest_ha_step(
     root: Path,
     runner_temp: Path,
     extra_env: dict[str, str] | None = None,
+    *,
+    workflow: str = "ci.yaml",
+    job: str = "latest-home-assistant",
 ) -> subprocess.CompletedProcess[str]:
-    """Execute the actual latest-release workflow step in an isolated harness."""
-    step = _named_step("ci.yaml", "latest-home-assistant", name)
+    """Execute the actual release workflow step in an isolated harness."""
+    step = _named_step(workflow, job, name)
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step["run"])],
         cwd=root,
@@ -405,7 +412,18 @@ def _run_latest_ha_step(
     )
 
 
-def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("beta", "failure", "exit_code"),
+    [
+        (False, "", 0),
+        (True, "", 0),
+        (True, "Because fixture depends on impossible, version solving failed.", 1),
+        (True, "Connection timed out", 1),
+    ],
+)
+def test_latest_homeassistant_resolves_in_isolated_project(
+    tmp_path: Path, beta: bool, failure: str, exit_code: int
+) -> None:
     """Execute the resolver with local Git and offline dependency tooling."""
     root = tmp_path / "source repo"
     runner_temp = tmp_path / "runner temp"
@@ -418,6 +436,8 @@ def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> No
     helper = Path(".github/helpers/latest_homeassistant.py")
     (root / helper).parent.mkdir(parents=True)
     (root / helper).write_bytes((ROOT / helper).read_bytes())
+    resolver = Path(".github/helpers/resolve_ha_lock.sh")
+    (root / resolver).write_bytes((ROOT / resolver).read_bytes())
 
     commands = [
         ["init", "-b", "main"],
@@ -455,13 +475,16 @@ def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> No
     poetry.write_text(
         "#!/bin/bash\n"
         'test -z "${GH_TOKEN+x}" || exit 91\n'
-        'printf "%s\\n" "$PWD|$*" >> "$POETRY_LOG"\n',
+        'printf "%s\\n" "$PWD|$*" >> "$POETRY_LOG"\n'
+        'if [[ "$1" == add && -n "$FAILURE" ]]; then printf "%s\\n" "$FAILURE"; exit 1; fi\n',
         encoding="utf-8",
     )
     poetry.chmod(0o755)
     poetry_log = tmp_path / "poetry.log"
     result = _run_latest_ha_step(
-        "Resolve isolated latest-release lock",
+        "Resolve isolated beta lock"
+        if beta
+        else "Resolve isolated latest-release lock",
         root,
         runner_temp,
         {
@@ -471,23 +494,35 @@ def test_latest_homeassistant_resolves_in_isolated_project(tmp_path: Path) -> No
             "CANDIDATE_SHA": candidate_sha,
             "POETRY_LOG": str(poetry_log),
             "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+            "FAILURE": failure,
         },
+        workflow="ha-beta-tests.yml" if beta else "ci.yaml",
+        job="beta" if beta else "latest-home-assistant",
     )
-    assert result.returncode == 0, result.stderr
-    assert (tmp_path / "outputs").read_text(encoding="utf-8") == "solving=true\n"
-    project = runner_temp / "latest-ha"
+    assert result.returncode == exit_code, result.stderr
+    if beta:
+        expected_output = "evidence=true\n"
+        if "version solving failed." in failure:
+            expected_output += "conflict=true\n"
+        assert (tmp_path / "outputs").read_text() == expected_output
+    else:
+        assert not (tmp_path / "outputs").exists()
+    project = runner_temp / ("beta-ha" if beta else "latest-ha")
     for name in ("pyproject.toml", "poetry.lock"):
         assert (project / name).read_text(encoding="utf-8") == "unchanged minimum"
         assert (root / name).read_text(encoding="utf-8") == "unchanged minimum"
     assert (project / "candidate-sha.txt").read_text().strip() == candidate_sha
     assert (project / "home-assistant-version.txt").read_text().strip() == "2026.12.2"
     assert (project / "anyio-pin.txt").read_text().strip() == "anyio==4.16.0"
-    assert poetry_log.read_text(encoding="utf-8").splitlines() == [
+    entries = [
         f"{project}|env use python",
-        f"{project}|add --group dev --lock homeassistant==2026.12.2 "
+        f"{project}|add --group dev --lock --no-ansi homeassistant==2026.12.2 "
         "pytest-homeassistant==2026.12.2 anyio==4.16.0",
-        f"{project}|check --lock",
     ]
+    if not failure:
+        entries.append(f"{project}|check --lock")
+    assert poetry_log.read_text(encoding="utf-8").splitlines() == entries
+    assert (project / "resolver-status.txt").is_file()
 
 
 @pytest.mark.parametrize(
