@@ -235,4 +235,6 @@ Deduplicate only unedited receipts from the expected GitHub Actions identity,
 recheck issue openness before and after the write, and never implicitly reopen
 maintainer-closed issues. Exercise the entire event allowlist and complete curl
 invocation, including options after the URL; verify with synthetic APIs and
-loopback TLS, without real issue writes.
+loopback TLS, without real issue writes. Download JSON metadata into a temporary
+file and parse it with a checked-in script; never pass remote bytes to an
+interpreter as executable input. Keep release regexes ASCII-only.
