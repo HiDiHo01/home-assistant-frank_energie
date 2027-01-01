@@ -85,8 +85,15 @@ def mock_auth_exception():
 @pytest.fixture
 def config_entry(hass):
     """Create a mock config entry."""
+    from custom_components.frank_energie.const import (
+        CONFIG_ENTRY_MINOR_VERSION,
+        CONFIG_ENTRY_VERSION,
+    )
+
     entry = MockConfigEntry(
         domain="frank_energie",
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
         title="Frank Energie",
         data={
             "username": "user@example.com",
@@ -102,8 +109,15 @@ def config_entry(hass):
 @pytest.fixture
 def config_entry_with_site(hass):
     """Create a mock config entry with a site selected."""
+    from custom_components.frank_energie.const import (
+        CONFIG_ENTRY_MINOR_VERSION,
+        CONFIG_ENTRY_VERSION,
+    )
+
     entry = MockConfigEntry(
         domain="frank_energie",
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
         title="Frank Energie",
         data={
             "username": "user@example.com",

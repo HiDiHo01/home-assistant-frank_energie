@@ -1,0 +1,297 @@
+name: Home Assistant beta tests
+
+# The latest stable release is tested, and reported on, by ci.yaml.
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
+
+env:
+  POETRY_NO_INTERACTION: "1"
+  POETRY_VIRTUALENVS_IN_PROJECT: "true"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  beta:
+    name: Beta Home Assistant
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ha.outputs.version }}
+      current: ${{ steps.current.outcome == 'success' }}
+      # Set only when the release itself looks broken, not on a lookup outage.
+      stage: >-
+        ${{ steps.pytest.outcome == 'failure' && 'the tests'
+        || steps.install.outcome == 'failure' && 'dependency installation'
+        || steps.verify.outcome == 'failure' && 'the environment check'
+        || steps.resolve.outputs.conflict == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            raw.githubusercontent.com:443
+            github.com:443
+            nodejs.org:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            version.home-assistant.io:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          persist-credentials: false
+
+      - name: Set up supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # @v6
+        with:
+          python-version: '3.14.10'
+
+      - name: Set up Node.js for workflow script regression tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # @v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Look up the beta channel's Home Assistant version
+        id: ha
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          metadata=$(mktemp)
+          trap 'rm -f "$metadata"' EXIT
+          curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json > "$metadata"
+          version=$(python .github/helpers/latest_homeassistant.py --beta < "$metadata")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'Home Assistant beta channel: %s\n' "$version"
+
+      # pytest-homeassistant versions follow Home Assistant's, betas included,
+      # but can trail a release. There is nothing to test against until then.
+      - name: Check pytest-homeassistant has that version
+        id: package
+        timeout-minutes: 2
+        env:
+          VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Between betas the channel points at the stable release, which ci.yaml tests.
+          if [[ "$VERSION" != *b* ]]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No beta newer than the stable release, so there is nothing to test."
+            exit 0
+          fi
+          # Only a 404 means "not published". Anything else unexpected fails, so
+          # an outage is not mistaken for a release that is not out yet.
+          http_status=$(curl --disable --proto '=https' --proto-redir '=https' -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pytest-homeassistant/${VERSION}/json") || {
+            echo "::error::Could not reach PyPI"
+            exit 1
+          }
+          case "$http_status" in
+            200)
+              echo "found=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::pytest-homeassistant ${VERSION} is not published yet, so the beta was not tested."
+              ;;
+            *)
+              echo "::error::PyPI answered HTTP ${http_status} for pytest-homeassistant ${VERSION}"
+              exit 1
+              ;;
+          esac
+
+      - name: Install Poetry
+        if: steps.package.outputs.found == 'true'
+        run: |
+          python -m pip install --only-binary :all: 'poetry==2.5.1'
+
+      - name: Resolve isolated beta lock
+        id: resolve
+        if: steps.package.outputs.found == 'true'
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          project="$RUNNER_TEMP/beta-ha"
+          mkdir "$project"
+          cp pyproject.toml poetry.lock "$project/"
+          printf '%s\n' "$CANDIDATE_SHA" > "$project/candidate-sha.txt"
+          printf '%s\n' "$HA_VERSION" > "$project/home-assistant-version.txt"
+          echo "evidence=true" >> "$GITHUB_OUTPUT"
+          # Honor Core's published AnyIO constraint, as the latest-release job does.
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/home-assistant/core/contents/homeassistant/package_constraints.txt?ref=$HA_VERSION" \
+            > "$project/core-package-constraints.txt"
+          unset GH_TOKEN
+          anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
+            < "$project/core-package-constraints.txt")
+          printf '%s\n' "$anyio_pin" > "$project/anyio-pin.txt"
+          resolver="$(pwd)/.github/helpers/resolve_ha_lock.sh"
+          (
+            cd "$project"
+            poetry env use python
+            bash "$resolver" \
+              "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
+            poetry check --lock
+          )
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
+
+      - name: Install isolated beta dependencies
+        id: install
+        if: steps.package.outputs.found == 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/beta-ha"
+          poetry sync --with dev --no-root --no-ansi
+          poetry run python -m pip check
+
+      - name: Verify beta environment
+        id: verify
+        if: steps.package.outputs.found == 'true'
+        env:
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/beta-ha/.venv/bin/python" - "$HA_VERSION" "$RUNNER_TEMP/beta-ha/anyio-pin.txt" <<'PY' | tee "$RUNNER_TEMP/beta-ha/environment.txt"
+          """Verify installed Core, test plugin, SDK, and supported interpreter."""
+          import sys
+          from importlib import import_module
+          from importlib.metadata import version
+          from pathlib import Path
+
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit('Home Assistant CI requires Python 3.14.10.')
+          expected = sys.argv[1]
+          for package in ('homeassistant', 'pytest-homeassistant'):
+              if version(package) != expected:
+                  raise SystemExit(f'{package} must be {expected}, got {version(package)}.')
+          expected_anyio = Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+          actual_anyio = f"anyio=={version('anyio')}"
+          if actual_anyio != expected_anyio:
+              raise SystemExit(f'Expected Core constraint {expected_anyio}, got {actual_anyio}.')
+          import_module('homeassistant.core')
+          import_module('pytest_homeassistant')
+          print(f'Python: {sys.version.split()[0]}')
+          for package in ('homeassistant', 'pytest-homeassistant', 'pytest', 'python-frank-energie', 'anyio'):
+              print(f'{package}: {version(package)}')
+          PY
+
+      - name: Test beta Home Assistant
+        id: pytest
+        if: steps.package.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/beta-ha/.venv/bin/python" -m pytest tests -ra \
+            -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning \
+            --junitxml="$RUNNER_TEMP/beta-ha/pytest-results.xml"
+          git diff --exit-code HEAD -- pyproject.toml poetry.lock
+
+      - name: Verify beta channel is still current
+        id: current
+        if: ${{ !cancelled() && steps.ha.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          HA_VERSION: ${{ steps.ha.outputs.version }}
+        run: |
+          set -euo pipefail
+          metadata=$(mktemp)
+          trap 'rm -f "$metadata"' EXIT
+          curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json > "$metadata"
+          python .github/helpers/latest_homeassistant.py --beta --expected "$HA_VERSION" < "$metadata"
+
+      - name: Upload beta validation evidence
+        if: ${{ !cancelled() && steps.resolve.outputs.evidence == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-home-assistant-${{ steps.ha.outputs.version }}
+          path: |
+            ${{ runner.temp }}/beta-ha/pyproject.toml
+            ${{ runner.temp }}/beta-ha/poetry.lock
+            ${{ runner.temp }}/beta-ha/candidate-sha.txt
+            ${{ runner.temp }}/beta-ha/home-assistant-version.txt
+            ${{ runner.temp }}/beta-ha/core-package-constraints.txt
+            ${{ runner.temp }}/beta-ha/anyio-pin.txt
+            ${{ runner.temp }}/beta-ha/resolver-status.txt
+            ${{ runner.temp }}/beta-ha/environment.txt
+            ${{ runner.temp }}/beta-ha/pytest-results.xml
+          if-no-files-found: error
+          retention-days: 14
+
+  report-beta-failure:
+    name: Report beta Home Assistant failure
+    needs: beta
+    if: >-
+      ${{ !cancelled() && needs.beta.outputs.stage != ''
+      && needs.beta.outputs.current == 'true'
+      && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      issues: write # File the tracking issue
+    concurrency:
+      # One at a time across refs, so two runs cannot both open an issue.
+      group: ha-beta-failure-issue
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # @v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            version.home-assistant.io:443
+      - name: Checkout the reporting script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # @v7
+        with:
+          persist-credentials: false
+      - name: Recheck beta before reporting
+        timeout-minutes: 2
+        env:
+          HA_VERSION: ${{ needs.beta.outputs.version }}
+        run: |
+          set -euo pipefail
+          metadata=$(mktemp)
+          trap 'rm -f "$metadata"' EXIT
+          curl --disable --proto '=https' --proto-redir '=https' -fsS \
+            https://version.home-assistant.io/beta.json > "$metadata"
+          python3 .github/helpers/latest_homeassistant.py --beta --expected "$HA_VERSION" < "$metadata"
+      - name: File a tracking issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # @v9.0.0
+        env:
+          CHANNEL: beta
+          HA_VERSION: ${{ needs.beta.outputs.version }}
+          STAGE: ${{ needs.beta.outputs.stage }}
+        with:
+          script: |
+            const report = require("./.github/helpers/report_ha_failure.js");
+            await report({ github, context });

@@ -33,7 +33,12 @@ from custom_components.frank_energie.config_flow import (
     ConfigFlow,
     async_handle_auth_failure,
 )
-from custom_components.frank_energie.const import CONF_SITE, DOMAIN
+from custom_components.frank_energie.const import (
+    CONF_SITE,
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+)
 from custom_components.frank_energie.coordinator import FrankEnergieCoordinator
 from custom_components.frank_energie.helpers import encrypt_password
 
@@ -80,6 +85,8 @@ def _entry(hass: HomeAssistant, *, include_site: bool = True) -> MockConfigEntry
         data[CONF_SITE] = SITE_REFERENCE
     entry = MockConfigEntry(
         domain=DOMAIN,
+        version=CONFIG_ENTRY_VERSION,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
         title="Private Test Account",
         unique_id=SITE_REFERENCE,
         data=data,
