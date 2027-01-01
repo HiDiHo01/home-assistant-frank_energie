@@ -469,7 +469,8 @@ async def test_default_period_rolls_over_at_amsterdam_midnight(
     ("start", "reported_end", "row_day", "visible"),
     [
         (_NEW_YEAR, "2027-01-02", "2027-01-02", True),  # capped at today
-        (_NEW_YEAR, "2027-01-31", None, True),
+        (_NEW_YEAR, "2027-01-31", None, False),  # explicit future coverage
+        (_NEW_YEAR, "2027-01-31", "2027-01-02", False),  # past rows cannot prove totals
         (_NEW_YEAR, "2027-01-01", None, False),
         (_NEW_YEAR, "2027-01-02", "2027-01-03", False),  # row after the cap
         ("2027-01-03", "2027-01-02", None, False),  # capped before the start
@@ -672,6 +673,32 @@ async def test_selected_period_coordinator_accepts_midnight_cap(
     assert coordinator.last_update_success
     assert coordinator.period_data is not None
     assert coordinator.period_data.period_result == 2.0
+
+
+async def test_selected_period_coordinator_rejects_explicit_future_end(
+    hass: HomeAssistant,
+) -> None:
+    """An exact requested future end cannot authenticate aggregate coverage."""
+    entry = await _load_entry(hass)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_BATTERY_PERIOD: {"start_date": _NEW_YEAR, "end_date": "2027-01-31"}
+        },
+    )
+    api = entry.runtime_data.battery_coordinator.api
+    coordinator = FrankEnergieBatterySessionCoordinator(hass, entry, api, _BATTERY)
+    report = _report(
+        start=_NEW_YEAR,
+        end="2027-01-31",
+        period_result=2.0,
+        sessions=[SmartBatterySession.from_dict({"date": "2027-01-02", "result": 1.0})],
+    )
+    with patch.object(api, "smart_battery_sessions", return_value=report) as fetch:
+        await coordinator.async_refresh()
+    fetch.assert_awaited_once()
+    assert not coordinator.last_update_success
+    assert coordinator.period_data is None
 
 
 async def test_action_reads_own_selection_and_accepts_explicit_pair(
