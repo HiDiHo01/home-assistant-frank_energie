@@ -223,3 +223,16 @@ Group verified findings by severity, then summarize open conversations, review s
 ## Adapted learning sources
 
 Workflow lessons were evaluated from [Home Assistant Core's PR-review, comment-audit, merge-queue, and general-review skills](https://github.com/HiDiHo01/core/tree/dev/.claude/skills) and [the shared review rules](https://github.com/HiDiHo01/ai-review-rules). Their project-specific permissions, commands, and merge gates are **not** automatically applicable here.
+
+### Release tracking review
+
+Recheck beta metadata after the suite and again at the write boundary. A
+superseded version or lookup failure must not be reported as current; retain
+version-specific evidence. Validate canonical calendar components before a
+package-not-published skip. Keep isolated candidate evidence even on resolver
+failure, and do not infer a dependency conflict from a generic process exit.
+Deduplicate only unedited receipts from the expected GitHub Actions identity,
+recheck issue openness before and after the write, and never implicitly reopen
+maintainer-closed issues. Exercise the entire event allowlist and complete curl
+invocation, including options after the URL; verify with synthetic APIs and
+loopback TLS, without real issue writes.

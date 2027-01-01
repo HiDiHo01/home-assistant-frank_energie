@@ -342,7 +342,7 @@ jobs:
         ${{ steps.pytest.outcome == 'failure' && 'the tests'
         || steps.install.outcome == 'failure' && 'dependency installation'
         || steps.verify.outcome == 'failure' && 'the environment check'
-        || steps.resolve.outputs.solving == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
+        || steps.resolve.outputs.conflict == 'true' && steps.resolve.outcome == 'failure' && 'dependency resolution' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -427,11 +427,11 @@ jobs:
           anyio_pin=$(python .github/helpers/latest_homeassistant.py --anyio-pin \
             < "$project/core-package-constraints.txt")
           printf '%s\n' "$anyio_pin" > "$project/anyio-pin.txt"
+          resolver="$(pwd)/.github/helpers/resolve_ha_lock.sh"
           (
             cd "$project"
             poetry env use python
-            echo "solving=true" >> "$GITHUB_OUTPUT"
-            poetry add --group dev --lock \
+            bash "$resolver" \
               "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" "$anyio_pin"
             poetry check --lock
           )
@@ -508,6 +508,7 @@ jobs:
             ${{ runner.temp }}/latest-ha/home-assistant-version.txt
             ${{ runner.temp }}/latest-ha/core-package-constraints.txt
             ${{ runner.temp }}/latest-ha/anyio-pin.txt
+            ${{ runner.temp }}/latest-ha/resolver-status.txt
             ${{ runner.temp }}/latest-ha/environment.txt
             ${{ runner.temp }}/latest-ha/pytest-results.xml
           if-no-files-found: error
